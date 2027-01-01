@@ -3,6 +3,9 @@
  * Zero React or DOM-only dependencies.
  */
 
+import { evalAnimatable } from './math';
+import { projectConvexSolid } from './projector25d';
+
 export const SCENE_SCHEMA_VERSION = 1 as const;
 
 export type AspectPreset = '9:16' | '16:9';
@@ -71,6 +74,50 @@ export interface LayerBase {
   zIndex?: number;
   transform?: TransformSpec;
   screenSpace?: boolean;
+  allowOverlap?: boolean;
+  role?: 'content' | 'decoration' | 'footer';
+  attachTo?: string;
+  layout?: {
+    grow?: number;
+    basis?: number;
+    minWidth?: number;
+    minHeight?: number;
+  };
+}
+
+export interface GroupLayerSpec extends Omit<LayerBase, 'transform' | 'startTime' | 'endTime'> {
+  type: 'group';
+  startTime?: number;
+  endTime?: number;
+  x: AnimatableNumber;
+  y: AnimatableNumber;
+  width?: number;
+  height?: number;
+  scale?: AnimatableNumber;
+  rotation?: AnimatableNumber; // degrees
+  opacity?: AnimatableNumber;
+  timeOffset?: number;
+  clip?: boolean | { radius?: number };
+  children: LayerSpec[];
+}
+
+export interface StackLayerSpec extends Omit<LayerBase, 'transform' | 'startTime' | 'endTime'> {
+  type: 'stack';
+  startTime?: number;
+  endTime?: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  direction: 'row' | 'column';
+  gap?: number;
+  padding?: number | [number, number];
+  align?: 'start' | 'center' | 'end' | 'stretch';
+  justify?: 'start' | 'center' | 'end' | 'space-between';
+  wrap?: boolean;
+  clip?: boolean | { radius?: number };
+  opacity?: AnimatableNumber;
+  children: LayerSpec[];
 }
 
 export interface BackgroundLayerSpec extends LayerBase {
@@ -321,6 +368,8 @@ export interface FxLayerSpec extends LayerBase {
 }
 
 export type LayerSpec =
+  | GroupLayerSpec
+  | StackLayerSpec
   | BackgroundLayerSpec
   | ShapeLayerSpec
   | TextLayerSpec
@@ -368,17 +417,35 @@ export interface SceneDocument {
   width: number;
   height: number;
   fps: number;
-  duration: number;
+  duration?: number;
   seed: number;
   camera?: CameraSpec;
   transitionIn?: TransitionInSpec;
+  audioCues?: AudioCueSpec[];
+  layers?: LayerSpec[];
+  scenes?: SceneSegment[];
+}
+
+export type CompleteSceneDocument = SceneDocument & {
+  duration: number;
   audioCues: AudioCueSpec[];
   layers: LayerSpec[];
-}
+};
 
 export type Animatable = AnimatableNumber;
 export type SceneNode = LayerSpec;
-export type SceneDef = SceneDocument;
+export interface SceneSegment {
+  id: string;
+  duration: number;
+  background?: string | BackgroundLayerSpec;
+  camera?: CameraSpec;
+  transitionIn?: TransitionInSpec;
+  header?: TextLayerSpec;
+  caption?: TextLayerSpec;
+  audioCues?: AudioCueSpec[];
+  layers: LayerSpec[];
+}
+export type SceneDef = SceneSegment;
 
 export interface ValidationError {
   path: string;
@@ -559,8 +626,10 @@ function validateLayer(
   raw: unknown,
   index: number,
   errors: ValidationError[],
+  parentPath = 'layers',
+  depth = 0,
 ): void {
-  const path = `layers[${index}]`;
+  const path = `${parentPath}[${index}]`;
   if (!isRecord(raw)) {
     errors.push({ path, message: 'Layer must be an object' });
     return;
@@ -568,11 +637,32 @@ function validateLayer(
   if (typeof raw.id !== 'string' || raw.id.trim().length === 0) {
     errors.push({ path: `${path}.id`, message: 'Layer id must be a non-empty string' });
   }
-  if (!isFiniteNumber(raw.startTime) || raw.startTime < 0) {
+  const containers = raw.type === 'group' || raw.type === 'stack';
+  if ((!containers || raw.startTime !== undefined) && (!isFiniteNumber(raw.startTime) || raw.startTime < 0)) {
     errors.push({ path: `${path}.startTime`, message: 'startTime must be >= 0' });
   }
-  if (!isFiniteNumber(raw.endTime) || (isFiniteNumber(raw.startTime) && raw.endTime <= raw.startTime)) {
+  if ((!containers || raw.endTime !== undefined) && (!isFiniteNumber(raw.endTime) || (isFiniteNumber(raw.startTime) && raw.endTime <= raw.startTime))) {
     errors.push({ path: `${path}.endTime`, message: 'endTime must be > startTime' });
+  }
+  if (raw.allowOverlap !== undefined && typeof raw.allowOverlap !== 'boolean') {
+    errors.push({ path: `${path}.allowOverlap`, message: 'allowOverlap must be a boolean' });
+  }
+  if (raw.role !== undefined && raw.role !== 'content' && raw.role !== 'decoration' && raw.role !== 'footer') {
+    errors.push({ path: `${path}.role`, message: 'role must be content, decoration, or footer' });
+  }
+  if (raw.attachTo !== undefined && typeof raw.attachTo !== 'string') {
+    errors.push({ path: `${path}.attachTo`, message: 'attachTo must be a layer id' });
+  }
+  if (raw.layout !== undefined) {
+    if (!isRecord(raw.layout)) {
+      errors.push({ path: `${path}.layout`, message: 'layout must be an object' });
+    } else {
+      for (const key of ['grow', 'basis', 'minWidth', 'minHeight'] as const) {
+        if (raw.layout[key] !== undefined && (!isFiniteNumber(raw.layout[key]) || raw.layout[key] < 0)) {
+          errors.push({ path: `${path}.layout.${key}`, message: `${key} must be a finite non-negative number` });
+        }
+      }
+    }
   }
   if (raw.screenSpace !== undefined && typeof raw.screenSpace !== 'boolean') {
     errors.push({ path: `${path}.screenSpace`, message: 'screenSpace must be a boolean' });
@@ -580,6 +670,57 @@ function validateLayer(
   validateTransform(raw.transform, `${path}.transform`, errors);
 
   switch (raw.type) {
+    case 'group':
+    case 'stack': {
+      if (depth >= 4) {
+        errors.push({ path, message: 'group/stack nesting depth must not exceed 4' });
+      }
+      if (!Array.isArray(raw.children)) {
+        errors.push({ path: `${path}.children`, message: 'children must be an array' });
+      } else {
+        raw.children.forEach((child, childIndex) =>
+          validateLayer(child, childIndex, errors, `${path}.children`, depth + 1),
+        );
+      }
+      for (const key of raw.type === 'group' ? ['x', 'y'] : ['x', 'y', 'width', 'height']) {
+        if (!isFiniteNumber(raw[key])) errors.push({ path: `${path}.${key}`, message: `${key} must be finite` });
+      }
+      if (raw.type === 'group') {
+        validateAnimatableNumber(raw.x, `${path}.x`, errors);
+        validateAnimatableNumber(raw.y, `${path}.y`, errors);
+        for (const key of ['scale', 'rotation', 'opacity'] as const) {
+          if (raw[key] !== undefined) validateAnimatableNumber(raw[key], `${path}.${key}`, errors);
+        }
+        for (const key of ['width', 'height'] as const) {
+          if (raw[key] !== undefined && (!isFiniteNumber(raw[key]) || raw[key] <= 0)) {
+            errors.push({ path: `${path}.${key}`, message: `${key} must be > 0` });
+          }
+        }
+        if (raw.timeOffset !== undefined && (!isFiniteNumber(raw.timeOffset) || raw.timeOffset < 0)) {
+          errors.push({ path: `${path}.timeOffset`, message: 'timeOffset must be >= 0' });
+        }
+        if (raw.clip !== undefined && typeof raw.clip !== 'boolean' && !isRecord(raw.clip)) {
+          errors.push({ path: `${path}.clip`, message: 'clip must be a boolean or object' });
+        }
+        const clipEnabled = raw.clip === true || isRecord(raw.clip);
+        if (clipEnabled && (!isFiniteNumber(raw.width) || raw.width <= 0 || !isFiniteNumber(raw.height) || raw.height <= 0)) {
+          errors.push({ path: `${path}.clip`, message: 'Clipped group requires positive width and height' });
+        }
+      } else {
+        if (!isFiniteNumber(raw.width) || raw.width <= 0) errors.push({ path: `${path}.width`, message: 'width must be > 0' });
+        if (!isFiniteNumber(raw.height) || raw.height <= 0) errors.push({ path: `${path}.height`, message: 'height must be > 0' });
+        if (raw.direction !== 'row' && raw.direction !== 'column') errors.push({ path: `${path}.direction`, message: 'direction must be row or column' });
+        if (raw.gap !== undefined && (!isFiniteNumber(raw.gap) || raw.gap < 0)) errors.push({ path: `${path}.gap`, message: 'gap must be >= 0' });
+        if (raw.padding !== undefined && !(isFiniteNumber(raw.padding) && raw.padding >= 0) && !(Array.isArray(raw.padding) && raw.padding.length === 2 && raw.padding.every((n) => isFiniteNumber(n) && n >= 0))) {
+          errors.push({ path: `${path}.padding`, message: 'padding must be non-negative number or pair' });
+        }
+        if (raw.align !== undefined && !['start', 'center', 'end', 'stretch'].includes(String(raw.align))) errors.push({ path: `${path}.align`, message: 'Invalid stack align' });
+        if (raw.justify !== undefined && !['start', 'center', 'end', 'space-between'].includes(String(raw.justify))) errors.push({ path: `${path}.justify`, message: 'Invalid stack justify' });
+        if (raw.wrap !== undefined && typeof raw.wrap !== 'boolean') errors.push({ path: `${path}.wrap`, message: 'wrap must be a boolean' });
+        if (raw.opacity !== undefined) validateAnimatableNumber(raw.opacity, `${path}.opacity`, errors);
+      }
+      break;
+    }
     case 'background': {
       if (raw.style !== 'solid' && raw.style !== 'linearGradient' && raw.style !== 'radialGradient') {
         errors.push({ path: `${path}.style`, message: 'Invalid background style' });
@@ -825,7 +966,58 @@ export function validateSceneDocument(input: unknown): ValidationResult {
   if (!isFiniteNumber(input.fps) || input.fps < 1 || input.fps > 120) {
     errors.push({ path: 'fps', message: 'fps must be between 1 and 120' });
   }
-  if (!isFiniteNumber(input.duration) || input.duration <= 0 || input.duration > 300) {
+  const rawScenes = input.scenes;
+  const hasScenes = rawScenes !== undefined;
+  let sceneDuration = 0;
+  if (hasScenes) {
+    if (!Array.isArray(rawScenes) || rawScenes.length === 0) {
+      errors.push({ path: 'scenes', message: 'scenes must be a non-empty array' });
+    } else {
+      rawScenes.forEach((scene, sceneIndex) => {
+        const scenePath = `scenes[${sceneIndex}]`;
+        if (!isRecord(scene)) {
+          errors.push({ path: scenePath, message: 'Scene must be an object' });
+          return;
+        }
+        if (typeof scene.id !== 'string' || scene.id.trim().length === 0) {
+          errors.push({ path: `${scenePath}.id`, message: 'Scene id must be a non-empty string' });
+        }
+        if (!isFiniteNumber(scene.duration) || scene.duration <= 0) {
+          errors.push({ path: `${scenePath}.duration`, message: 'duration must be > 0' });
+        } else {
+          sceneDuration += scene.duration;
+        }
+        if (!Array.isArray(scene.layers) || scene.layers.length === 0) {
+          errors.push({ path: `${scenePath}.layers`, message: 'layers must be a non-empty array' });
+        } else {
+          scene.layers.forEach((layer, i) => validateLayer(layer, i, errors, `${scenePath}.layers`));
+          validateLayerReferences(scene.layers, `${scenePath}.layers`, errors);
+        }
+        if (scene.header !== undefined) validateLayer(scene.header, 0, errors, `${scenePath}.header`);
+        if (scene.caption !== undefined) validateLayer(scene.caption, 0, errors, `${scenePath}.caption`);
+        if (scene.background !== undefined) {
+          if (typeof scene.background === 'string') {
+            if (scene.background.trim().length === 0) errors.push({ path: `${scenePath}.background`, message: 'background color must be non-empty' });
+          } else {
+            validateLayer(scene.background, 0, errors, `${scenePath}.background`);
+          }
+        }
+        if (scene.audioCues !== undefined) validateAudioCues(scene.audioCues, `${scenePath}.audioCues`, errors);
+        if (scene.transitionIn !== undefined) validateTransition(scene.transitionIn, `${scenePath}.transitionIn`, errors);
+        if (scene.camera !== undefined && !isRecord(scene.camera)) {
+          errors.push({ path: `${scenePath}.camera`, message: 'camera must be an object' });
+        }
+      });
+    }
+    if (sceneDuration > 300) errors.push({ path: 'scenes', message: 'Total scene duration must not exceed 300 seconds' });
+    if (input.duration !== undefined) {
+      if (!isFiniteNumber(input.duration) || input.duration <= 0 || input.duration > 300) {
+        errors.push({ path: 'duration', message: 'duration must be between 0 and 300 seconds' });
+      } else if (Math.abs(input.duration - sceneDuration) > 0.01) {
+        errors.push({ path: 'duration', message: `duration must match scenes total (${sceneDuration})` });
+      }
+    }
+  } else if (!isFiniteNumber(input.duration) || input.duration <= 0 || input.duration > 300) {
     errors.push({ path: 'duration', message: 'duration must be between 0 and 300 seconds' });
   }
   if (!isFiniteNumber(input.seed)) {
@@ -873,41 +1065,163 @@ export function validateSceneDocument(input: unknown): ValidationResult {
     }
   }
 
-  if (!Array.isArray(input.audioCues)) {
-    errors.push({ path: 'audioCues', message: 'audioCues must be an array' });
-  } else {
-    input.audioCues.forEach((cue, i) => {
-      if (!isRecord(cue)) {
-        errors.push({ path: `audioCues[${i}]`, message: 'Audio cue must be an object' });
-        return;
-      }
-      if (!isFiniteNumber(cue.t) || cue.t < 0) {
-        errors.push({ path: `audioCues[${i}].t`, message: 'Cue t must be >= 0' });
-      }
-      if (typeof cue.kind !== 'string' || !VALID_CUES.has(cue.kind)) {
-        errors.push({ path: `audioCues[${i}].kind`, message: `Invalid cue kind: ${String(cue.kind)}` });
-      }
-    });
+  if (input.audioCues !== undefined || !hasScenes) {
+    validateAudioCues(input.audioCues, 'audioCues', errors);
   }
 
-  if (!Array.isArray(input.layers) || input.layers.length === 0) {
-    errors.push({ path: 'layers', message: 'layers must be a non-empty array' });
-  } else {
-    const seenIds = new Set<string>();
-    input.layers.forEach((layer, i) => {
-      validateLayer(layer, i, errors);
-      if (isRecord(layer) && typeof layer.id === 'string') {
-        if (seenIds.has(layer.id)) {
-          errors.push({ path: `layers[${i}].id`, message: `Duplicate layer id "${layer.id}"` });
-        }
-        seenIds.add(layer.id);
-      }
-    });
+  if (input.layers !== undefined || !hasScenes) {
+    if (!Array.isArray(input.layers) || (input.layers.length === 0 && !hasScenes)) {
+      errors.push({ path: 'layers', message: 'layers must be a non-empty array' });
+    } else if (Array.isArray(input.layers)) {
+      input.layers.forEach((layer, i) => validateLayer(layer, i, errors));
+      validateLayerReferences(input.layers, 'layers', errors);
+    }
   }
 
   if (errors.length > 0) {
     return { ok: false, errors };
   }
 
-  return { ok: true, value: input as unknown as SceneDocument };
+  validateActiveFaceBudget(input, errors);
+  if (errors.length > 0) return { ok: false, errors };
+
+  const normalized = {
+    ...input,
+    duration: isFiniteNumber(input.duration) ? input.duration : sceneDuration,
+    layers: Array.isArray(input.layers) ? input.layers : [],
+    audioCues: Array.isArray(input.audioCues) ? input.audioCues : [],
+  };
+  return { ok: true, value: normalized as unknown as SceneDocument };
+}
+
+function validateActiveFaceBudget(input: Record<string, unknown>, errors: ValidationError[]): void {
+  const hasScenes = Array.isArray(input.scenes);
+  const sceneList = Array.isArray(input.scenes)
+    ? input.scenes.filter(isRecord)
+    : [{ id: input.id, duration: input.duration, layers: input.layers, transitionIn: input.transitionIn }];
+  const fps = isFiniteNumber(input.fps) ? input.fps : 30;
+  const faceCount = (layers: unknown[], time: number): number => {
+    let total = 0;
+    for (const raw of layers) {
+      if (!isRecord(raw)) continue;
+      const start = isFiniteNumber(raw.startTime) ? raw.startTime : 0;
+      const end = isFiniteNumber(raw.endTime) ? raw.endTime : Number.POSITIVE_INFINITY;
+      if (time < start || time > end) continue;
+      if (raw.type === 'solid25d') {
+        const faces = projectConvexSolid({
+          solid: raw.solid as 'box' | 'prism' | 'octahedron' | 'frustum',
+          size: evalAnimatable(raw.size as AnimatableNumber, time, 140),
+          heightRatio: isFiniteNumber(raw.heightRatio) ? raw.heightRatio : 1,
+          rotX: evalAnimatable(raw.rotX as AnimatableNumber, time, 0),
+          rotY: evalAnimatable(raw.rotY as AnimatableNumber, time, 0),
+          rotZ: evalAnimatable(raw.rotZ as AnimatableNumber, time, 0),
+          focalLength: isFiniteNumber(raw.focalLength) ? raw.focalLength : 900,
+          lightDir: Array.isArray(raw.lightDir) ? raw.lightDir as [number, number, number] : [-0.38, -0.52, 0.76],
+        }).faces.length;
+        total += faces;
+      } else if (raw.type === 'plane25d') {
+        const divisions = isFiniteNumber(raw.gridDivisions) ? Math.min(20, raw.gridDivisions) : 6;
+        total += divisions * divisions * 2;
+      } else if ((raw.type === 'group' || raw.type === 'stack') && Array.isArray(raw.children)) {
+        const childTime = time - (raw.type === 'group' && isFiniteNumber(raw.timeOffset) ? raw.timeOffset : 0);
+        if (childTime >= 0) total += faceCount(raw.children, childTime);
+      }
+    }
+    return total;
+  };
+  sceneList.forEach((scene, sceneIndex) => {
+    if (!Array.isArray(scene.layers) || !isFiniteNumber(scene.duration) || scene.duration <= 0) return;
+    let maximum = 0;
+    const frameCount = Math.max(1, Math.ceil(scene.duration * fps));
+    for (let frame = 0; frame <= frameCount; frame++) {
+      maximum = Math.max(maximum, faceCount(scene.layers, Math.min(scene.duration, frame / fps)));
+    }
+    if (maximum > 350) {
+      errors.push({ path: hasScenes ? `scenes[${sceneIndex}].layers` : 'layers', message: `Active projected 3D face count ${maximum} exceeds the 350-face limit` });
+    }
+  });
+  if (!Array.isArray(input.scenes)) return;
+  for (let i = 1; i < sceneList.length; i++) {
+    const incoming = sceneList[i];
+    const outgoing = sceneList[i - 1];
+    if (!isRecord(incoming.transitionIn) || incoming.transitionIn.type === 'cut' ||
+      !isFiniteNumber(incoming.transitionIn.durationSec)) continue;
+    const outDur = isFiniteNumber(outgoing.duration) ? outgoing.duration : 0;
+    const inDur = isFiniteNumber(incoming.duration) ? incoming.duration : 0;
+    const overlap = Math.min(incoming.transitionIn.durationSec, outDur * 0.5, inDur * 0.5);
+    if (overlap > 0 && Array.isArray(outgoing.layers) && Array.isArray(incoming.layers)) {
+      const outgoingFaces = faceCount(outgoing.layers, outDur);
+      let overlapMaximum = 0;
+      const frames = Math.max(1, Math.ceil(overlap * fps));
+      for (let frame = 0; frame <= frames; frame++) {
+        overlapMaximum = Math.max(
+          overlapMaximum,
+          faceCount(incoming.layers, Math.min(overlap, frame / fps)),
+        );
+      }
+      if (outgoingFaces + overlapMaximum > 350) {
+        errors.push({ path: `scenes[${i}].transitionIn`, message: 'Transition overlap exceeds the 350-face limit' });
+      }
+    }
+  }
+}
+
+function validateAudioCues(value: unknown, path: string, errors: ValidationError[]): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path, message: 'audioCues must be an array' });
+    return;
+  }
+  value.forEach((cue, i) => {
+    if (!isRecord(cue)) {
+      errors.push({ path: `${path}[${i}]`, message: 'Audio cue must be an object' });
+      return;
+    }
+    if (!isFiniteNumber(cue.t) || cue.t < 0) errors.push({ path: `${path}[${i}].t`, message: 'Cue t must be >= 0' });
+    if (typeof cue.kind !== 'string' || !VALID_CUES.has(cue.kind)) errors.push({ path: `${path}[${i}].kind`, message: `Invalid cue kind: ${String(cue.kind)}` });
+  });
+}
+
+function validateTransition(value: unknown, path: string, errors: ValidationError[]): void {
+  if (!isRecord(value)) {
+    errors.push({ path, message: 'transitionIn must be an object' });
+    return;
+  }
+  if (typeof value.type !== 'string' || !VALID_TRANSITIONS.has(value.type)) errors.push({ path: `${path}.type`, message: `Invalid transition type: ${String(value.type)}` });
+  if (!isFiniteNumber(value.durationSec) || value.durationSec < 0) errors.push({ path: `${path}.durationSec`, message: 'durationSec must be >= 0' });
+}
+
+function validateLayerReferences(layers: unknown[], path: string, errors: ValidationError[]): void {
+  const byId = new Map<string, { path: string }>();
+  const edges = new Map<string, string>();
+  const collect = (items: unknown[], parentPath: string) => {
+    items.forEach((item, index) => {
+      if (!isRecord(item) || typeof item.id !== 'string') return;
+      const currentPath = `${parentPath}[${index}]`;
+      if (byId.has(item.id)) errors.push({ path: `${currentPath}.id`, message: `Duplicate layer id "${item.id}"` });
+      else byId.set(item.id, { path: currentPath });
+      if (typeof item.attachTo === 'string') edges.set(item.id, item.attachTo);
+      if ((item.type === 'group' || item.type === 'stack') && Array.isArray(item.children)) {
+        collect(item.children, `${currentPath}.children`);
+      }
+    });
+  };
+  collect(layers, path);
+  for (const [id, target] of edges) {
+    if (!byId.has(target)) errors.push({ path: `${byId.get(id)?.path ?? path}.attachTo`, message: `Unknown attachTo layer "${target}"` });
+  }
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (id: string) => {
+    if (visiting.has(id)) {
+      errors.push({ path: `${byId.get(id)?.path ?? path}.attachTo`, message: 'attachTo relationship contains a cycle' });
+      return;
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    const target = edges.get(id);
+    if (target && byId.has(target)) visit(target);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const id of edges.keys()) visit(id);
 }

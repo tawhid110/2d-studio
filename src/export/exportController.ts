@@ -21,7 +21,7 @@ import {
   getFirstEncodableVideoCodec,
 } from 'mediabunny';
 
-import { evalSceneAt } from '../core/evaluate';
+import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
 import { ensureStudioFontsLoaded } from '../core/fonts';
 import { EXPORT_RENDER_PROFILE } from '../core/governor';
 import { drawEvaluatedFrame } from '../core/render';
@@ -235,7 +235,7 @@ export class ExportController {
     this.activeJobId = jobId;
     this.abortController = new AbortController();
 
-    const totalFrames = Math.max(1, Math.round(doc.duration * doc.fps));
+    const totalFrames = Math.max(1, Math.round(getDocumentDuration(doc) * doc.fps));
     const caps = probeExportCapabilities();
 
     this.emit({
@@ -538,7 +538,8 @@ export class ExportController {
 
       await output.start();
 
-      const totalFrames = Math.max(1, Math.round(doc.duration * doc.fps));
+      const duration = getDocumentDuration(doc);
+      const totalFrames = Math.max(1, Math.round(duration * doc.fps));
       const dt = 1 / doc.fps;
 
       for (let i = 0; i < totalFrames; i++) {
@@ -566,7 +567,7 @@ export class ExportController {
       videoSource.close();
 
       if (audioSource) {
-        const totalAudioFrames = Math.round(doc.duration * AUDIO_SAMPLE_RATE);
+        const totalAudioFrames = Math.round(duration * AUDIO_SAMPLE_RATE);
         const chunkFrames = AUDIO_SAMPLE_RATE / 2;
         for (let cursor = 0; cursor < totalAudioFrames; cursor += chunkFrames) {
           if (signal?.aborted) throw new Error('EXPORT_CANCELED');

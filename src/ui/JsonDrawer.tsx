@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Code2, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Code2, Copy, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import {
@@ -6,6 +6,7 @@ import {
   type SceneDocument,
   type ValidationError,
 } from '../core/schema';
+import { checkSceneLayout } from '../core/layoutChecker';
 
 export interface JsonDrawerProps {
   doc: SceneDocument;
@@ -23,6 +24,8 @@ export function JsonDrawer({
   const [parseError, setParseError] = useState<string | null>(null);
   const [schemaErrors, setSchemaErrors] = useState<ValidationError[]>([]);
   const [lastSyncedId, setLastSyncedId] = useState(doc.id);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const layoutDiagnostics = checkSceneLayout(doc);
 
   // Sync editor buffer whenever user switches demos or aspect ratios externally
   useEffect(() => {
@@ -76,6 +79,18 @@ export function JsonDrawer({
     }, 0);
   };
 
+  const handleCopyFixReport = async () => {
+    const report = layoutDiagnostics.length > 0
+      ? layoutDiagnostics.map((diagnostic) => diagnostic.message).join('\n')
+      : 'No layout diagnostics.';
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopyStatus('Copied');
+    } catch (err) {
+      setCopyStatus(err instanceof Error ? `Copy failed: ${err.message}` : 'Copy failed');
+    }
+  };
+
   const isValid = !parseError && schemaErrors.length === 0;
 
   return (
@@ -96,7 +111,7 @@ export function JsonDrawer({
             SceneDocument JSON
           </span>
           <span className="text-xs text-zinc-500 font-mono tabular-nums whitespace-nowrap">
-            {doc.layers.length} layers
+            {(doc.layers ?? []).length + (doc.scenes ?? []).reduce((count, scene) => count + scene.layers.length, 0)} layers
           </span>
         </div>
 
@@ -178,6 +193,38 @@ export function JsonDrawer({
                   +{schemaErrors.length - 6} more validation issues
                 </div>
               )}
+
+              <div className="flex flex-col gap-2 rounded-lg bg-amber-950/20 border border-amber-900/50 px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-amber-200">
+                    Layout diagnostics ({layoutDiagnostics.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyFixReport()}
+                    className="inline-flex items-center gap-1 min-h-[30px] px-2 rounded-md bg-zinc-800 text-zinc-200 hover:bg-zinc-700 transition-colors cursor-pointer whitespace-nowrap text-xs"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy AI Fix Report
+                  </button>
+                </div>
+                {copyStatus && <span role="status" className="text-xs text-zinc-400">{copyStatus}</span>}
+                {layoutDiagnostics.length > 0 && (
+                  <div className="flex flex-col gap-1 max-h-36 overflow-y-auto">
+                    {layoutDiagnostics.slice(0, 12).map((diagnostic, index) => (
+                      <div
+                        key={`${diagnostic.sceneId}-${diagnostic.nodeId}-${diagnostic.code}-${index}`}
+                        className={`text-xs font-mono ${diagnostic.severity === 'error' ? 'text-rose-300' : 'text-amber-200'}`}
+                      >
+                        {diagnostic.message}
+                      </div>
+                    ))}
+                    {layoutDiagnostics.length > 12 && (
+                      <div className="text-xs text-zinc-400">+{layoutDiagnostics.length - 12} more diagnostics</div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

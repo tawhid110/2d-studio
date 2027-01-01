@@ -18,6 +18,24 @@ export interface StageSafeZones {
   bottomCaption: LayoutRect;
 }
 
+export function getNormalizedStageSafeZones(aspect: AspectPreset): StageSafeZones {
+  const width = aspect === '9:16' ? 1080 : 1920;
+  const height = aspect === '9:16' ? 1920 : 1080;
+  const zones = getStageSafeZones(aspect);
+  const normalize = (rect: LayoutRect): LayoutRect => ({
+    x: rect.x / width,
+    y: rect.y / height,
+    width: rect.width / width,
+    height: rect.height / height,
+  });
+  return {
+    bounds: { ...normalize(zones.bounds), bottomCaption: normalize(zones.bottomCaption) },
+    topHeader: normalize(zones.topHeader),
+    centerHero: normalize(zones.centerHero),
+    bottomCaption: normalize(zones.bottomCaption),
+  };
+}
+
 export function getStageSafeZones(aspect: AspectPreset): StageSafeZones {
   if (aspect === '9:16') {
     const bottomCaption = { x: 0, y: 1600, width: 1080, height: 320 };

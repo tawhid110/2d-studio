@@ -7,6 +7,7 @@
 import type {
   EvaluatedBackgroundLayer,
   EvaluatedCalloutLayer,
+  EvaluatedContainerLayer,
   EvaluatedCounterLayer,
   EvaluatedFxLayer,
   EvaluatedFrame,
@@ -1043,6 +1044,25 @@ function drawFxLayer(ctx: AnyCanvas2DContext, layer: EvaluatedFxLayer, time: num
   ctx.restore();
 }
 
+function drawContainerLayer(
+  ctx: AnyCanvas2DContext,
+  layer: EvaluatedContainerLayer,
+  frame: EvaluatedFrame,
+  profile: RenderProfile,
+): void {
+  ctx.save();
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+  if (layer.clip) {
+    drawRoundedRectPath(ctx, -layer.width / 2, -layer.height / 2, layer.width, layer.height,
+      typeof layer.clip === 'object' ? layer.clip.radius ?? 0 : 0);
+    ctx.clip();
+  }
+  for (const child of layer.children) drawLayer(ctx, child, frame, profile);
+  ctx.restore();
+}
+
 function drawLayer(
   ctx: AnyCanvas2DContext,
   layer: EvaluatedLayer,
@@ -1050,6 +1070,10 @@ function drawLayer(
   profile: RenderProfile,
 ): void {
   switch (layer.type) {
+    case 'group':
+    case 'stack':
+      drawContainerLayer(ctx, layer, frame, profile);
+      break;
     case 'background':
       drawBackgroundLayer(ctx, layer, frame.width, frame.height, profile);
       break;
@@ -1057,7 +1081,7 @@ function drawLayer(
       drawShapeLayer(ctx, layer, profile);
       break;
     case 'text':
-      drawTextLayer(ctx, layer, frame.time);
+      drawTextLayer(ctx, layer, layer.sceneTime);
       break;
     case 'plane25d':
       drawPlane25DLayer(ctx, layer, profile);
@@ -1078,7 +1102,7 @@ function drawLayer(
       drawCalloutLayer(ctx, layer);
       break;
     case 'fx':
-      drawFxLayer(ctx, layer, frame.time);
+      drawFxLayer(ctx, layer, layer.sceneTime);
       break;
   }
 }

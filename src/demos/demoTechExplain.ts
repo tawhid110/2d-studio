@@ -5,10 +5,10 @@
  * harmonic waves, and bundled offline Space Grotesk / Inter / Noto Sans Bengali typography.
  */
 
-import { SCENE_SCHEMA_VERSION, type AspectPreset, type SceneDocument } from '../core/schema';
+import { SCENE_SCHEMA_VERSION, type AspectPreset, type CompleteSceneDocument } from '../core/schema';
 import { getStageSafeZones } from '../core/layout';
 
-export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocument {
+export function createDemoTechExplain(aspect: AspectPreset = '9:16'): CompleteSceneDocument {
   const isLandscape = aspect === '16:9';
   const width = isLandscape ? 1920 : 1080;
   const height = isLandscape ? 1080 : 1920;
@@ -659,4 +659,4 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
   };
 }
 
-export const DEMO_TECH_EXPLAIN: SceneDocument = createDemoTechExplain('9:16');
+export const DEMO_TECH_EXPLAIN: CompleteSceneDocument = createDemoTechExplain('9:16');

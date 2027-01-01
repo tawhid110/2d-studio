@@ -5,6 +5,7 @@
  */
 
 import { hashSigned } from '../core/math';
+import { getDocumentDuration } from '../core/evaluate';
 import type { AudioCueSpec, SceneDocument } from '../core/schema';
 
 export const AUDIO_SAMPLE_RATE = 48_000;
@@ -104,8 +105,12 @@ export function synthesizeAudioChunk(
 ): StereoAudioChunk {
   const n = Math.max(1, Math.floor(frameCount));
   const planarData = new Float32Array(n * AUDIO_CHANNELS);
-  const cues = doc.audioCues;
-  const duration = Math.max(0.1, doc.duration);
+  const sceneCues = (doc.scenes ?? []).flatMap((scene, index) => {
+    const start = (doc.scenes ?? []).slice(0, index).reduce((sum, prior) => sum + prior.duration, 0);
+    return (scene.audioCues ?? []).map((cue) => ({ ...cue, t: start + cue.t }));
+  });
+  const cues = [...(doc.audioCues ?? []), ...sceneCues];
+  const duration = Math.max(0.1, getDocumentDuration(doc));
   const seed = doc.seed | 0;
 
   // Root frequency shifts subtly by scene seed for musical variety

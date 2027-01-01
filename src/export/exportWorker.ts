@@ -26,7 +26,7 @@ import {
   type VideoCodec,
 } from 'mediabunny';
 
-import { evalSceneAt } from '../core/evaluate';
+import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
 import { ensureStudioFontsLoaded } from '../core/fonts';
 import { EXPORT_RENDER_PROFILE } from '../core/governor';
 import { ResourceLedger, estimateCanvasBytes } from '../core/ledger';
@@ -323,7 +323,8 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
       throw new Error('OffscreenCanvas is unavailable in this Worker context.');
     }
 
-    const totalFrames = Math.max(1, Math.round(doc.duration * doc.fps));
+    const duration = getDocumentDuration(doc);
+    const totalFrames = Math.max(1, Math.round(duration * doc.fps));
 
     postWorkerMessage({
       type: 'progress',
@@ -472,7 +473,7 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
 
     // 6. Synthesize & encode deterministic 48kHz stereo PCM audio track in 0.5s chunks
     if (audioSource) {
-      const totalAudioFrames = Math.round(doc.duration * AUDIO_SAMPLE_RATE);
+      const totalAudioFrames = Math.round(duration * AUDIO_SAMPLE_RATE);
       const chunkFrames = AUDIO_SAMPLE_RATE / 2; // 24,000 frames (0.5s per chunk)
       ledger.register(
         'audio-chunk',
