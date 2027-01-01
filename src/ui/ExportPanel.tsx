@@ -2,6 +2,7 @@ import { Download, Film, RefreshCw, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import type { SceneDocument } from '../core/schema';
+import { getDocumentDuration } from '../core/evaluate';
 import {
   ExportController,
   createInitialExportState,
@@ -40,7 +41,8 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
   }, [controller]);
 
   const isRunning = state.status === 'running';
-  const totalFrames = Math.round(doc.duration * doc.fps);
+  const duration = getDocumentDuration(doc);
+  const totalFrames = Math.round(duration * doc.fps);
 
   const handleStart = () => {
     void controller.startExport(doc, formatPref, previousScene);
@@ -85,7 +87,7 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
             Offline Export
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            {doc.duration}s · {doc.width}×{doc.height} · {doc.fps} fps · 48kHz Stereo PCM
+            {duration}s · {doc.width}×{doc.height} · {doc.fps} fps · 48kHz Stereo PCM
           </p>
         </div>
 
@@ -199,7 +201,7 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
             ) : (
               <>
                 <Film className="w-4 h-4" />
-                <span>Export {doc.duration}s Test Video</span>
+                <span>Export {duration}s Test Video</span>
               </>
             )}
           </button>

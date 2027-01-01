@@ -1,7 +1,7 @@
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { evalSceneAt } from '../core/evaluate';
+import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
 import { FrameGovernor, type GovernorMode, type GovernorTelemetry } from '../core/governor';
 import { ResourceLedger, estimateCanvasBytes, type LedgerSnapshot } from '../core/ledger';
 import { drawEvaluatedFrame } from '../core/render';
@@ -36,6 +36,7 @@ export function StagePreview({
 
   const timeRef = useRef(0);
   const [displayTime, setDisplayTime] = useState(0);
+  const duration = getDocumentDuration(doc);
 
   docRef.current = doc;
   previousSceneRef.current = previousScene;
@@ -57,11 +58,11 @@ export function StagePreview({
 
   // Reset playhead gracefully if scene duration shrinks below current time
   useEffect(() => {
-    if (timeRef.current > doc.duration) {
+    if (timeRef.current > duration) {
       timeRef.current = 0;
       setDisplayTime(0);
     }
-  }, [doc.id, doc.duration]);
+  }, [doc.id, duration]);
 
   // Single persistent RAF loop (never torn down on HUD updates)
   useEffect(() => {
@@ -116,7 +117,7 @@ export function StagePreview({
 
       const currentDoc = docRef.current;
       if (isPlayingRef.current) {
-        timeRef.current = (timeRef.current + deltaSec) % Math.max(0.1, currentDoc.duration);
+        timeRef.current = (timeRef.current + deltaSec) % Math.max(0.1, getDocumentDuration(currentDoc));
       }
 
       const governor = governorRef.current;
@@ -171,7 +172,7 @@ export function StagePreview({
   };
 
   const handleScrub = (nextTime: number) => {
-    const clamped = Math.max(0, Math.min(doc.duration, nextTime));
+    const clamped = Math.max(0, Math.min(duration, nextTime));
     timeRef.current = clamped;
     setDisplayTime(clamped);
     const canvas = canvasRef.current;
@@ -189,7 +190,7 @@ export function StagePreview({
   };
 
   const isPortrait = doc.height > doc.width;
-  const totalFrames = Math.round(doc.duration * doc.fps);
+  const totalFrames = Math.round(duration * doc.fps);
   const currentFrame = Math.min(totalFrames, Math.round(displayTime * doc.fps));
 
   return (
@@ -246,7 +247,7 @@ export function StagePreview({
             type="range"
             aria-label="Timeline scrubber"
             min={0}
-            max={doc.duration}
+            max={duration}
             step={1 / doc.fps}
             value={displayTime}
             onChange={(e) => handleScrub(parseFloat(e.target.value))}
@@ -256,7 +257,7 @@ export function StagePreview({
 
         <div className="flex items-center justify-between sm:justify-end gap-3 text-xs font-mono tabular-nums text-zinc-400 shrink-0">
           <span className="text-zinc-100">
-            {displayTime.toFixed(2)}s <span className="text-zinc-500">/ {doc.duration.toFixed(1)}s</span>
+            {displayTime.toFixed(2)}s <span className="text-zinc-500">/ {duration.toFixed(1)}s</span>
           </span>
           <span aria-hidden="true" className="text-zinc-700">·</span>
           <span>

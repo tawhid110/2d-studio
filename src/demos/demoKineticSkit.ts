@@ -4,10 +4,10 @@
  * animated split-screen comparison card, and bidi RTL/LTR per-line text clipping reveals.
  */
 
-import { SCENE_SCHEMA_VERSION, type AspectPreset, type SceneDocument } from '../core/schema';
+import { SCENE_SCHEMA_VERSION, type AspectPreset, type CompleteSceneDocument } from '../core/schema';
 import { getStageSafeZones } from '../core/layout';
 
-export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocument {
+export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): CompleteSceneDocument {
   const isLandscape = aspect === '16:9';
   const width = isLandscape ? 1920 : 1080;
   const height = isLandscape ? 1080 : 1920;
@@ -545,4 +545,4 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
   };
 }
 
-export const DEMO_KINETIC_SKIT: SceneDocument = createDemoKineticSkit('9:16');
+export const DEMO_KINETIC_SKIT: CompleteSceneDocument = createDemoKineticSkit('9:16');

@@ -194,9 +194,11 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-2.5 text-xs text-zinc-500 font-mono tabular-nums">
                 <span>IR v{doc.schemaVersion}</span>
                 <span aria-hidden="true">·</span>
-                <span>{doc.layers.length} layers</span>
+                <span>{doc.scenes
+                  ? doc.scenes.reduce((count, scene) => count + scene.layers.length, 0)
+                  : (doc.layers ?? []).length} layers</span>
                 <span aria-hidden="true">·</span>
-                <span>{doc.audioCues.length} audio cues</span>
+                <span>{(doc.audioCues ?? []).length} audio cues</span>
                 <span aria-hidden="true">·</span>
                 <span>Seed {doc.seed}</span>
               </div>
