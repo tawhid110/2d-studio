@@ -444,7 +444,7 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
         id: 'title-act-1',
         name: 'Headline Act I',
         type: 'text',
-        startTime: 0.1,
+        startTime: 0,
         endTime: 5.3,
         zIndex: 12,
         text: 'Harmonic Resonance\nin Pure 2D Canvas',
@@ -456,7 +456,7 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
         lineHeight: 1.12,
         align: isLandscape ? 'left' : 'center',
         direction: 'ltr',
-        revealStart: 0.15,
+        revealStart: -0.55,
         revealDuration: 0.55,
         lineStagger: 0.14,
         transform: {
