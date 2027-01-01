@@ -4,10 +4,13 @@
  * Zero React or DOM-only dependencies.
  */
 
-import { clamp, evalAnimatable } from './math';
+import { applyEasing, clamp, evalAnimatable, hash01, lerp, springAt } from './math';
 import type {
   BackgroundLayerSpec,
+  CalloutLayerSpec,
+  CounterLayerSpec,
   ConvexSolidKind,
+  FxLayerSpec,
   LayerSpec,
   Plane25DLayerSpec,
   RigLayerSpec,
@@ -18,6 +21,7 @@ import type {
   SplitCompareBarSpec,
   SplitCompareLayerSpec,
   StudioFontFamily,
+  TransitionType,
   TextAlignMode,
   TextDirection,
   TextLayerSpec,
@@ -37,10 +41,12 @@ export interface EvaluatedBackgroundLayer {
   id: string;
   type: 'background';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   style: BackgroundLayerSpec['style'];
   colors: string[];
   angleDeg: number;
+  parallax: number;
   grid?: {
     enabled: boolean;
     spacing: number;
@@ -55,6 +61,7 @@ export interface EvaluatedShapeLayer {
   id: string;
   type: 'shape';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   shape: ShapeLayerSpec['shape'];
   width: number;
@@ -85,12 +92,19 @@ export interface EvaluatedShapeLayer {
     angleOffset: number;
     dotColor: string;
   };
+  startAngle: number;
+  endAngle: number;
+  drawProgress: number;
+  time: number;
+  signalPulses?: ShapeLayerSpec['signalPulses'];
+  path?: ShapeLayerSpec['path'];
 }
 
 export interface EvaluatedTextLayer {
   id: string;
   type: 'text';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   text: string;
   fontFamily: StudioFontFamily;
@@ -114,6 +128,7 @@ export interface EvaluatedPlane25DLayer {
   id: string;
   type: 'plane25d';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   width: number;
   height: number;
@@ -137,6 +152,7 @@ export interface EvaluatedSolid25DLayer {
   id: string;
   type: 'solid25d';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   solid: ConvexSolidKind;
   size: number;
@@ -154,6 +170,7 @@ export interface EvaluatedRigLayer {
   id: string;
   type: 'rig';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   scale: number;
   strokeColor: string;
@@ -167,6 +184,7 @@ export interface EvaluatedSplitCompareLayer {
   id: string;
   type: 'splitCompare';
   zIndex: number;
+  screenSpace: boolean;
   transform: EvaluatedTransform;
   width: number;
   height: number;
@@ -183,6 +201,55 @@ export interface EvaluatedSplitCompareLayer {
   bars: SplitCompareBarSpec[];
 }
 
+export interface EvaluatedCounterLayer {
+  id: string;
+  type: 'counter';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  value: number;
+  formatted: string;
+  color: string;
+  fontSize: number;
+  fontFamily: StudioFontFamily;
+  fontWeight: 400 | 600 | 700;
+  label?: string;
+  scale: number;
+}
+
+export interface EvaluatedCalloutLayer {
+  id: string;
+  type: 'callout';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  targetX: number;
+  targetY: number;
+  labelX: number;
+  labelY: number;
+  text: string;
+  color: string;
+  elbowStyle: 'angled' | 'straight';
+  drawProgress: number;
+  time: number;
+}
+
+export interface EvaluatedFxLayer {
+  id: string;
+  type: 'fx';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  variant: FxLayerSpec['variant'];
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  progress: number;
+  seed: number;
+  count: number;
+}
+
 export type EvaluatedLayer =
   | EvaluatedBackgroundLayer
   | EvaluatedShapeLayer
@@ -190,13 +257,25 @@ export type EvaluatedLayer =
   | EvaluatedPlane25DLayer
   | EvaluatedSolid25DLayer
   | EvaluatedRigLayer
-  | EvaluatedSplitCompareLayer;
+  | EvaluatedSplitCompareLayer
+  | EvaluatedCounterLayer
+  | EvaluatedCalloutLayer
+  | EvaluatedFxLayer;
 
 export interface EvaluatedCamera {
   x: number;
   y: number;
   zoom: number;
   rotation: number;
+  tiltDeg: number;
+  shakeX: number;
+  shakeY: number;
+}
+
+export interface EvaluatedTransition {
+  outgoing: EvaluatedFrame;
+  progress: number;
+  type: TransitionType;
 }
 
 export interface EvaluatedFrame {
@@ -211,6 +290,7 @@ export interface EvaluatedFrame {
   seed: number;
   camera: EvaluatedCamera;
   layers: EvaluatedLayer[];
+  transition?: EvaluatedTransition;
 }
 
 function evalTransform(layer: LayerSpec, t: number): EvaluatedTransform {
@@ -225,7 +305,12 @@ function evalTransform(layer: LayerSpec, t: number): EvaluatedTransform {
   };
 }
 
-function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
+export function formatCounterValue(value: number, spec: Pick<CounterLayerSpec, 'decimals' | 'prefix' | 'suffix'>): string {
+  const decimals = clamp(Math.round(spec.decimals), 0, 6);
+  return `${spec.prefix ?? ''}${value.toFixed(decimals)}${spec.suffix ?? ''}`;
+}
+
+function evaluateLayer(layer: LayerSpec, t: number, docSeed: number): EvaluatedLayer {
   const transform = evalTransform(layer, t);
   const zIndex = layer.zIndex ?? 0;
 
@@ -236,10 +321,12 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: bg.id,
         type: 'background',
         zIndex,
+        screenSpace: bg.screenSpace ?? false,
         transform,
         style: bg.style,
         colors: [...bg.colors],
         angleDeg: bg.angleDeg ?? 180,
+        parallax: bg.parallax ?? 0,
         grid: bg.grid
           ? {
               enabled: bg.grid.enabled,
@@ -258,6 +345,7 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: sh.id,
         type: 'shape',
         zIndex,
+        screenSpace: sh.screenSpace ?? false,
         transform,
         shape: sh.shape,
         width: evalAnimatable(sh.width, t, 120),
@@ -292,6 +380,17 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
               dotColor: sh.orbit.dotColor,
             }
           : undefined,
+        startAngle: sh.startAngle ?? 0,
+        endAngle: sh.endAngle ?? Math.PI * 2,
+        drawProgress: clamp(evalAnimatable(sh.drawProgress, t, 1), 0, 1),
+        time: t,
+        signalPulses: sh.signalPulses ? { ...sh.signalPulses } : undefined,
+        path: sh.path
+          ? {
+              viewBox: { ...sh.path.viewBox },
+              points: sh.path.points.map((point) => ({ ...point })),
+            }
+          : undefined,
       };
     }
     case 'text': {
@@ -300,6 +399,7 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: tx.id,
         type: 'text',
         zIndex,
+        screenSpace: tx.screenSpace ?? false,
         transform,
         text: tx.text,
         fontFamily: tx.fontFamily,
@@ -325,6 +425,7 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: pl.id,
         type: 'plane25d',
         zIndex,
+        screenSpace: pl.screenSpace ?? false,
         transform,
         width: pl.width,
         height: pl.height,
@@ -350,6 +451,7 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: so.id,
         type: 'solid25d',
         zIndex,
+        screenSpace: so.screenSpace ?? false,
         transform,
         solid: so.solid,
         size: evalAnimatable(so.size, t, 140),
@@ -369,6 +471,7 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: rg.id,
         type: 'rig',
         zIndex,
+        screenSpace: rg.screenSpace ?? false,
         transform,
         scale: evalAnimatable(rg.scale, t, 1),
         strokeColor: rg.strokeColor,
@@ -396,6 +499,7 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         id: sc.id,
         type: 'splitCompare',
         zIndex,
+        screenSpace: sc.screenSpace ?? false,
         transform,
         width: sc.width,
         height: sc.height,
@@ -412,6 +516,73 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
         bars: sc.bars.map((b) => ({ ...b })),
       };
     }
+    case 'counter': {
+      const counter = layer as CounterLayerSpec;
+      const rawProgress =
+        counter.durationSec <= 0
+          ? Number(t >= counter.startSec)
+          : clamp((t - counter.startSec) / counter.durationSec, 0, 1);
+      const progress = applyEasing(counter.ease ?? 'easeOutQuart', rawProgress);
+      const value = lerp(counter.from, counter.to, progress);
+      const afterEnd = Math.max(0, t - counter.startSec - counter.durationSec);
+      const scale =
+        afterEnd > 0
+          ? 1 + 0.12 * Math.exp(-afterEnd * 16) * Math.sin(afterEnd * 38)
+          : 1;
+      return {
+        id: counter.id,
+        type: 'counter',
+        zIndex,
+        screenSpace: counter.screenSpace ?? false,
+        transform,
+        value,
+        formatted: formatCounterValue(value, counter),
+        color: counter.color,
+        fontSize: counter.fontSize,
+        fontFamily: counter.fontFamily ?? 'Space Grotesk',
+        fontWeight: counter.fontWeight ?? 700,
+        label: counter.label,
+        scale,
+      };
+    }
+    case 'callout': {
+      const callout = layer as CalloutLayerSpec;
+      return {
+        id: callout.id,
+        type: 'callout',
+        zIndex,
+        screenSpace: callout.screenSpace ?? false,
+        transform,
+        targetX: callout.targetX,
+        targetY: callout.targetY,
+        labelX: callout.labelX,
+        labelY: callout.labelY,
+        text: callout.text,
+        color: callout.color,
+        elbowStyle: callout.elbowStyle ?? 'angled',
+        drawProgress: clamp(evalAnimatable(callout.drawProgress, t, 1), 0, 1),
+        time: t,
+      };
+    }
+    case 'fx': {
+      const fx = layer as FxLayerSpec;
+      const progress = clamp((t - fx.startSec) / fx.durationSec, 0, 1);
+      return {
+        id: fx.id,
+        type: 'fx',
+        zIndex,
+        screenSpace: fx.screenSpace ?? false,
+        transform,
+        variant: fx.variant,
+        x: fx.x,
+        y: fx.y,
+        radius: fx.radius,
+        color: fx.color,
+        progress,
+        seed: (docSeed + (fx.seedOffset ?? 0)) | 0,
+        count: Math.max(1, Math.min(64, Math.round(fx.count ?? 8))),
+      };
+    }
   }
 }
 
@@ -419,15 +590,43 @@ function evaluateLayer(layer: LayerSpec, t: number): EvaluatedLayer {
  * Deterministically evaluates a SceneDocument at time t (seconds).
  * Pure function: no hidden state, no Math.random(), no wall clock reads.
  */
-export function evalSceneAt(doc: SceneDocument, rawTime: number): EvaluatedFrame {
+function evalShake(
+  shake: NonNullable<SceneDocument['camera']>['shake'],
+  time: number,
+  seed: number,
+): { x: number; y: number } {
+  if (!shake || shake.durationSec <= 0) return { x: 0, y: 0 };
+  const elapsed = time - shake.startSec;
+  if (elapsed < 0 || elapsed >= shake.durationSec) return { x: 0, y: 0 };
+  const frequency = Math.max(0.1, shake.freq ?? 24);
+  const position = elapsed * frequency;
+  const index = Math.floor(position);
+  const local = position - index;
+  const smoothLocal = applyEasing('easeInOutCubic', local);
+  const x = lerp(hash01(seed, index * 2) * 2 - 1, hash01(seed, (index + 1) * 2) * 2 - 1, smoothLocal);
+  const y = lerp(hash01(seed, index * 2 + 1) * 2 - 1, hash01(seed, (index + 1) * 2 + 1) * 2 - 1, smoothLocal);
+  const decay = 1 - applyEasing('easeInOutCubic', elapsed / shake.durationSec);
+  return { x: x * shake.amp * decay, y: y * shake.amp * decay };
+}
+
+export function evalSceneAt(
+  doc: SceneDocument,
+  rawTime: number,
+  previousScene?: SceneDocument,
+): EvaluatedFrame {
   const time = clamp(Number.isFinite(rawTime) ? rawTime : 0, 0, doc.duration);
   const frameIndex = Math.round(time * doc.fps);
+  const shake = evalShake(doc.camera?.shake, time, doc.seed);
+  const tiltDeg = evalAnimatable(doc.camera?.tiltDeg, time, 0);
 
   const camera: EvaluatedCamera = {
-    x: evalAnimatable(doc.camera?.x, time, 0),
-    y: evalAnimatable(doc.camera?.y, time, 0),
+    x: evalAnimatable(doc.camera?.x, time, 0) + shake.x,
+    y: evalAnimatable(doc.camera?.y, time, 0) + shake.y,
     zoom: Math.max(0.1, evalAnimatable(doc.camera?.zoom, time, 1)),
-    rotation: evalAnimatable(doc.camera?.rotation, time, 0),
+    rotation: evalAnimatable(doc.camera?.rotation, time, 0) + (tiltDeg * Math.PI) / 180,
+    tiltDeg,
+    shakeX: shake.x,
+    shakeY: shake.y,
   };
 
   const activeLayers: EvaluatedLayer[] = [];
@@ -436,7 +635,7 @@ export function evalSceneAt(doc: SceneDocument, rawTime: number): EvaluatedFrame
     if (time < layer.startTime || time > layer.endTime) {
       continue;
     }
-    const evaluated = evaluateLayer(layer, time);
+    const evaluated = evaluateLayer(layer, time, doc.seed);
     if (evaluated.transform.opacity > 0.001) {
       activeLayers.push(evaluated);
     }
@@ -445,7 +644,7 @@ export function evalSceneAt(doc: SceneDocument, rawTime: number): EvaluatedFrame
   // Stable sort by zIndex
   activeLayers.sort((a, b) => a.zIndex - b.zIndex);
 
-  return {
+  const frame: EvaluatedFrame = {
     schemaVersion: doc.schemaVersion,
     sceneId: doc.id,
     width: doc.width,
@@ -458,4 +657,29 @@ export function evalSceneAt(doc: SceneDocument, rawTime: number): EvaluatedFrame
     camera,
     layers: activeLayers,
   };
+
+  if (previousScene && doc.transitionIn && doc.transitionIn.durationSec > 0) {
+    const transitionDuration = Math.min(
+      doc.transitionIn.durationSec,
+      previousScene.duration * 0.5,
+      doc.duration * 0.5,
+    );
+    if (transitionDuration > 0 && time < transitionDuration) {
+      const progress = applyEasing('easeInOutCubic', time / transitionDuration);
+      const outgoingTime = clamp(
+        previousScene.duration - transitionDuration + time,
+        0,
+        previousScene.duration,
+      );
+      return {
+        ...frame,
+        transition: {
+          outgoing: evalSceneAt(previousScene, outgoingTime),
+          progress,
+          type: doc.transitionIn.type,
+        },
+      };
+    }
+  }
+  return frame;
 }

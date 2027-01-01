@@ -226,6 +226,7 @@ export class ExportController {
   async startExport(
     doc: SceneDocument,
     formatPreference: ExportFormatPreference = 'auto',
+    previousScene?: SceneDocument,
   ): Promise<void> {
     if (this.state.status === 'running') return;
 
@@ -271,7 +272,7 @@ export class ExportController {
 
     if (caps.hasOffscreenCanvas && typeof Worker !== 'undefined') {
       try {
-        await this.runInDedicatedWorker(jobId, doc, formatPreference);
+        await this.runInDedicatedWorker(jobId, doc, formatPreference, previousScene);
         return;
       } catch (err) {
         if (this.abortController.signal.aborted) {
@@ -281,7 +282,7 @@ export class ExportController {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('WORKER_INIT_FAILED')) {
           this.emit({ workerMode: 'main-fallback' });
-          await this.runMainThreadFallback(jobId, doc, formatPreference);
+          await this.runMainThreadFallback(jobId, doc, formatPreference, previousScene);
           return;
         }
         this.emit({
@@ -295,13 +296,14 @@ export class ExportController {
       }
     }
 
-    await this.runMainThreadFallback(jobId, doc, formatPreference);
+    await this.runMainThreadFallback(jobId, doc, formatPreference, previousScene);
   }
 
   private async runInDedicatedWorker(
     jobId: string,
     doc: SceneDocument,
     formatPreference: ExportFormatPreference,
+    previousScene?: SceneDocument,
   ): Promise<void> {
     if (!this.worker) {
       try {
@@ -443,6 +445,7 @@ export class ExportController {
         type: 'start',
         jobId,
         doc,
+        previousScene,
         formatPreference,
       };
       worker.postMessage(startMsg);
@@ -456,6 +459,7 @@ export class ExportController {
     _jobId: string,
     doc: SceneDocument,
     formatPreference: ExportFormatPreference,
+    previousScene?: SceneDocument,
   ): Promise<void> {
     const startedAt = performance.now();
     const signal = this.abortController?.signal;
@@ -540,7 +544,7 @@ export class ExportController {
       for (let i = 0; i < totalFrames; i++) {
         if (signal?.aborted) throw new Error('EXPORT_CANCELED');
         const t = i * dt;
-        const frame = evalSceneAt(doc, t);
+        const frame = evalSceneAt(doc, t, previousScene);
         drawEvaluatedFrame(ctx, frame, {}, EXPORT_RENDER_PROFILE);
         await videoSource.add(t, dt, { keyFrame: i % (doc.fps * 2) === 0 });
 

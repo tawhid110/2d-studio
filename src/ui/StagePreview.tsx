@@ -9,6 +9,7 @@ import type { SceneDocument } from '../core/schema';
 
 export interface StagePreviewProps {
   doc: SceneDocument;
+  previousScene?: SceneDocument;
   governorMode: GovernorMode;
   ledger: ResourceLedger;
   fontsReady: boolean;
@@ -17,6 +18,7 @@ export interface StagePreviewProps {
 
 export function StagePreview({
   doc,
+  previousScene,
   governorMode,
   ledger,
   fontsReady,
@@ -25,6 +27,7 @@ export function StagePreview({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const governorRef = useRef<FrameGovernor>(new FrameGovernor(governorMode));
   const docRef = useRef<SceneDocument>(doc);
+  const previousSceneRef = useRef<SceneDocument | undefined>(previousScene);
   const onTelemetryRef = useRef(onTelemetry);
   const ledgerRef = useRef(ledger);
 
@@ -35,6 +38,7 @@ export function StagePreview({
   const [displayTime, setDisplayTime] = useState(0);
 
   docRef.current = doc;
+  previousSceneRef.current = previousScene;
   onTelemetryRef.current = onTelemetry;
   ledgerRef.current = ledger;
   isPlayingRef.current = isPlaying;
@@ -43,6 +47,13 @@ export function StagePreview({
   useEffect(() => {
     governorRef.current.setMode(governorMode);
   }, [governorMode]);
+
+  // Start newly selected scenes at frame zero so their transition-in can play.
+  useEffect(() => {
+    timeRef.current = 0;
+    setDisplayTime(0);
+    setIsPlaying(true);
+  }, [doc.id]);
 
   // Reset playhead gracefully if scene duration shrinks below current time
   useEffect(() => {
@@ -90,7 +101,7 @@ export function StagePreview({
       if (!forceDraw) return;
 
       const t0 = performance.now();
-      const evaluated = evalSceneAt(currentDoc, timeRef.current);
+      const evaluated = evalSceneAt(currentDoc, timeRef.current, previousSceneRef.current);
       drawEvaluatedFrame(ctx, evaluated, assets, profile);
       const costMs = performance.now() - t0;
       governor.recordFrameDuration(costMs);
@@ -145,9 +156,9 @@ export function StagePreview({
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
     const profile = governorRef.current.getProfile();
-    const evaluated = evalSceneAt(doc, timeRef.current);
+    const evaluated = evalSceneAt(doc, timeRef.current, previousScene);
     drawEvaluatedFrame(ctx, evaluated, {}, profile);
-  }, [doc, fontsReady]);
+  }, [doc, fontsReady, previousScene]);
 
   const handleTogglePlay = () => {
     setIsPlaying((prev) => !prev);
@@ -169,7 +180,7 @@ export function StagePreview({
       if (ctx) {
         drawEvaluatedFrame(
           ctx,
-          evalSceneAt(doc, clamped),
+          evalSceneAt(doc, clamped, previousSceneRef.current),
           {},
           governorRef.current.getProfile(),
         );

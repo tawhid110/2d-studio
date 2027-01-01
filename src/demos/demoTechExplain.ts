@@ -6,6 +6,7 @@
  */
 
 import { SCENE_SCHEMA_VERSION, type AspectPreset, type SceneDocument } from '../core/schema';
+import { getStageSafeZones } from '../core/layout';
 
 export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocument {
   const isLandscape = aspect === '16:9';
@@ -13,6 +14,7 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
   const height = isLandscape ? 1080 : 1920;
   const cx = width * 0.5;
   const cy = height * 0.5;
+  const safeZones = getStageSafeZones(aspect);
 
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
@@ -25,6 +27,7 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
     fps: 30,
     duration: 10,
     seed: 202604,
+    transitionIn: { type: 'fade', durationSec: 0.4 },
     camera: {
       x: 0,
       y: 0,
@@ -35,7 +38,13 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
         { t: 7.4, value: 1.04, easing: 'easeInOutCubic' },
         { t: 10, value: 1.0, easing: 'easeOutQuart' },
       ],
-      rotation: 0,
+      tiltDeg: [
+        { t: 0, value: 0 },
+        { t: 4.8, value: -0.5, easing: 'easeInOutCubic' },
+        { t: 5.3, value: 0.6, easing: 'easeOutQuart' },
+        { t: 10, value: 0, easing: 'easeOutQuart' },
+      ],
+      shake: { startSec: 3.05, durationSec: 0.28, amp: 7, freq: 20 },
     },
     audioCues: [
       { t: 0.08, kind: 'kick', pitchHz: 54, gain: 0.42 },
@@ -49,6 +58,9 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
       { t: 7.0, kind: 'kick', pitchHz: 52, gain: 0.42 },
       { t: 8.2, kind: 'chime', pitchHz: 880, gain: 0.26 },
       { t: 9.2, kind: 'pulse', pitchHz: 220, gain: 0.22 },
+      { t: 0.3, kind: 'pop', pitchHz: 720, gain: 0.16 },
+      { t: 3.05, kind: 'impact', gain: 0.22 },
+      { t: 5.25, kind: 'tick', pitchHz: 1320, gain: 0.14 },
     ],
     layers: [
       // 1. Deep slate-obsidian radial backdrop + scrolling engineering grid
@@ -61,6 +73,7 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
         zIndex: 0,
         style: 'radialGradient',
         colors: ['#161B26', '#0D1017', '#08090D'],
+        parallax: 0.08,
         grid: {
           enabled: true,
           spacing: 72,
@@ -68,6 +81,30 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
           lineWidth: 1,
           dotRadius: 1.6,
           scrollSpeedY: 24,
+        },
+      },
+
+      {
+        id: 'signal-arrow',
+        name: 'Progressive Signal',
+        type: 'shape',
+        shape: 'arrow',
+        startTime: 0.2,
+        endTime: 10,
+        zIndex: 3,
+        x2: isLandscape ? 260 : 300,
+        y2: -32,
+        stroke: '#38BDF8',
+        lineWidth: 4,
+        drawProgress: [
+          { t: 0.2, value: 0 },
+          { t: 1.1, value: 1, easing: 'easeOutQuart' },
+          { t: 10, value: 1, easing: 'linear' },
+        ],
+        signalPulses: { count: 2, speed: 0.35, color: '#BAE6FD', radius: 5 },
+        transform: {
+          x: isLandscape ? cx - 490 : cx - 390,
+          y: isLandscape ? cy - 260 : cy - 430,
         },
       },
 
@@ -550,6 +587,7 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
         lineHeight: 1.3,
         align: isLandscape ? 'left' : 'center',
         direction: 'ltr',
+        screenSpace: true,
         revealStart: 1.0,
         revealDuration: 0.45,
         transform: {
@@ -558,6 +596,65 @@ export function createDemoTechExplain(aspect: AspectPreset = '9:16'): SceneDocum
           opacity: 1,
         },
       },
+        {
+          id: 'signal-counter',
+          name: 'Universal Counter',
+          type: 'counter',
+          startTime: 0,
+          endTime: 10,
+          zIndex: 13,
+          from: 220,
+          to: 880,
+          startSec: 1.2,
+          durationSec: 2.4,
+          decimals: 1,
+          suffix: ' Hz',
+          ease: 'easeOutQuart',
+          color: '#FBBF24',
+          fontSize: isLandscape ? 42 : 46,
+          label: 'Signal frequency',
+          transform: {
+            x: isLandscape ? cx + 520 : cx,
+            y: safeZones.centerHero.y + safeZones.centerHero.height - (isLandscape ? 80 : 90),
+          },
+        },
+        {
+          id: 'solid-callout',
+          name: 'Universal Callout',
+          type: 'callout',
+          startTime: 2.4,
+          endTime: 5.2,
+          zIndex: 14,
+          targetX: isLandscape ? cx + 310 : cx,
+          targetY: isLandscape ? cy : cy - 120,
+          labelX: safeZones.centerHero.x + safeZones.centerHero.width - 150,
+          labelY: safeZones.centerHero.y + 90,
+          text: 'Moving signal',
+          color: '#38BDF8',
+          elbowStyle: 'angled',
+          drawProgress: [
+            { t: 2.4, value: 0 },
+            { t: 2.9, value: 1, easing: 'easeOutQuart' },
+            { t: 5.2, value: 1, easing: 'linear' },
+          ],
+        },
+        {
+          id: 'impact-burst',
+          name: 'Deterministic FX Burst',
+          type: 'fx',
+          variant: 'pulse_rings',
+          startTime: 3.0,
+          endTime: 4.0,
+          zIndex: 11,
+          x: isLandscape ? cx + 310 : cx,
+          y: isLandscape ? cy : cy - 120,
+          radius: 180,
+          color: '#F59E0B',
+          startSec: 3.0,
+          durationSec: 0.8,
+          seedOffset: 17,
+          count: 12,
+        },
     ],
   };
 }

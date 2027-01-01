@@ -70,6 +70,7 @@ export interface LayerBase {
   endTime: number;
   zIndex?: number;
   transform?: TransformSpec;
+  screenSpace?: boolean;
 }
 
 export interface BackgroundLayerSpec extends LayerBase {
@@ -77,6 +78,7 @@ export interface BackgroundLayerSpec extends LayerBase {
   style: 'solid' | 'linearGradient' | 'radialGradient';
   colors: string[];
   angleDeg?: number;
+  parallax?: number;
   grid?: {
     enabled: boolean;
     spacing: number;
@@ -94,7 +96,22 @@ export type ShapeKind =
   | 'line'
   | 'wave'
   | 'polygon'
-  | 'orbit';
+  | 'orbit'
+  | 'arrow'
+  | 'arc'
+  | 'path';
+
+export interface VectorPathSpec {
+  viewBox: { x: number; y: number; width: number; height: number };
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface SignalPulsesSpec {
+  count: number;
+  speed: number;
+  color: string;
+  radius?: number;
+}
 
 export interface ShapeLayerSpec extends LayerBase {
   type: 'shape';
@@ -121,6 +138,11 @@ export interface ShapeLayerSpec extends LayerBase {
   /** Used for shape === 'line' */
   x2?: AnimatableNumber;
   y2?: AnimatableNumber;
+  startAngle?: number;
+  endAngle?: number;
+  drawProgress?: AnimatableNumber;
+  signalPulses?: SignalPulsesSpec;
+  path?: VectorPathSpec;
   /** Used for shape === 'orbit' */
   orbit?: {
     rx: number;
@@ -254,6 +276,50 @@ export interface SplitCompareLayerSpec extends LayerBase {
   bars: SplitCompareBarSpec[];
 }
 
+export interface CounterLayerSpec extends LayerBase {
+  type: 'counter';
+  from: number;
+  to: number;
+  startSec: number;
+  durationSec: number;
+  decimals: number;
+  prefix?: string;
+  suffix?: string;
+  ease?: EasingName;
+  color: string;
+  fontSize: number;
+  label?: string;
+  fontFamily?: StudioFontFamily;
+  fontWeight?: 400 | 600 | 700;
+}
+
+export interface CalloutLayerSpec extends LayerBase {
+  type: 'callout';
+  targetX: number;
+  targetY: number;
+  labelX: number;
+  labelY: number;
+  text: string;
+  color: string;
+  elbowStyle?: 'angled' | 'straight';
+  drawProgress?: AnimatableNumber;
+}
+
+export type FxVariant = 'pulse_rings' | 'starburst' | 'sparks' | 'scan_beam';
+
+export interface FxLayerSpec extends LayerBase {
+  type: 'fx';
+  variant: FxVariant;
+  x: number;
+  y: number;
+  radius: number;
+  color: string;
+  startSec: number;
+  durationSec: number;
+  seedOffset?: number;
+  count?: number;
+}
+
 export type LayerSpec =
   | BackgroundLayerSpec
   | ShapeLayerSpec
@@ -261,18 +327,35 @@ export type LayerSpec =
   | Plane25DLayerSpec
   | Solid25DLayerSpec
   | RigLayerSpec
-  | SplitCompareLayerSpec;
+  | SplitCompareLayerSpec
+  | CounterLayerSpec
+  | CalloutLayerSpec
+  | FxLayerSpec;
 
 export interface CameraSpec {
   x?: AnimatableNumber;
   y?: AnimatableNumber;
   zoom?: AnimatableNumber;
   rotation?: AnimatableNumber;
+  tiltDeg?: AnimatableNumber;
+  shake?: {
+    startSec: number;
+    durationSec: number;
+    amp: number;
+    freq?: number;
+  };
+}
+
+export type TransitionType = 'cut' | 'fade' | 'wipe_left' | 'wipe_up' | 'zoom_punch';
+
+export interface TransitionInSpec {
+  type: TransitionType;
+  durationSec: number;
 }
 
 export interface AudioCueSpec {
   t: number;
-  kind: 'kick' | 'pulse' | 'chime' | 'whoosh' | 'accent';
+  kind: 'kick' | 'pulse' | 'chime' | 'whoosh' | 'accent' | 'impact' | 'pop' | 'tick';
   pitchHz?: number;
   gain?: number;
 }
@@ -288,9 +371,14 @@ export interface SceneDocument {
   duration: number;
   seed: number;
   camera?: CameraSpec;
+  transitionIn?: TransitionInSpec;
   audioCues: AudioCueSpec[];
   layers: LayerSpec[];
 }
+
+export type Animatable = AnimatableNumber;
+export type SceneNode = LayerSpec;
+export type SceneDef = SceneDocument;
 
 export interface ValidationError {
   path: string;
@@ -327,8 +415,28 @@ const VALID_SHAPES = new Set<string>([
   'wave',
   'polygon',
   'orbit',
+  'arrow',
+  'arc',
+  'path',
 ]);
-const VALID_CUES = new Set<string>(['kick', 'pulse', 'chime', 'whoosh', 'accent']);
+const VALID_CUES = new Set<string>([
+  'kick',
+  'pulse',
+  'chime',
+  'whoosh',
+  'accent',
+  'impact',
+  'pop',
+  'tick',
+]);
+const VALID_FX = new Set<string>(['pulse_rings', 'starburst', 'sparks', 'scan_beam']);
+const VALID_TRANSITIONS = new Set<string>([
+  'cut',
+  'fade',
+  'wipe_left',
+  'wipe_up',
+  'zoom_punch',
+]);
 const VALID_ANCHORS = new Set<string>([
   'handL',
   'handR',
@@ -466,6 +574,9 @@ function validateLayer(
   if (!isFiniteNumber(raw.endTime) || (isFiniteNumber(raw.startTime) && raw.endTime <= raw.startTime)) {
     errors.push({ path: `${path}.endTime`, message: 'endTime must be > startTime' });
   }
+  if (raw.screenSpace !== undefined && typeof raw.screenSpace !== 'boolean') {
+    errors.push({ path: `${path}.screenSpace`, message: 'screenSpace must be a boolean' });
+  }
   validateTransform(raw.transform, `${path}.transform`, errors);
 
   switch (raw.type) {
@@ -476,6 +587,9 @@ function validateLayer(
       if (!Array.isArray(raw.colors) || raw.colors.length === 0 || !raw.colors.every((c) => typeof c === 'string')) {
         errors.push({ path: `${path}.colors`, message: 'Background colors must be a non-empty string array' });
       }
+      if (raw.parallax !== undefined && (!isFiniteNumber(raw.parallax) || raw.parallax < 0 || raw.parallax > 1)) {
+        errors.push({ path: `${path}.parallax`, message: 'parallax must be between 0 and 1' });
+      }
       break;
     }
     case 'shape': {
@@ -485,6 +599,55 @@ function validateLayer(
       if (raw.width !== undefined) validateAnimatableNumber(raw.width, `${path}.width`, errors);
       if (raw.height !== undefined) validateAnimatableNumber(raw.height, `${path}.height`, errors);
       if (raw.radius !== undefined) validateAnimatableNumber(raw.radius, `${path}.radius`, errors);
+      if (raw.x2 !== undefined) validateAnimatableNumber(raw.x2, `${path}.x2`, errors);
+      if (raw.y2 !== undefined) validateAnimatableNumber(raw.y2, `${path}.y2`, errors);
+      if (raw.drawProgress !== undefined) validateAnimatableNumber(raw.drawProgress, `${path}.drawProgress`, errors);
+      if (raw.signalPulses !== undefined) {
+        if (!isRecord(raw.signalPulses)) {
+          errors.push({ path: `${path}.signalPulses`, message: 'signalPulses must be an object' });
+        } else {
+          if (!isFiniteNumber(raw.signalPulses.count) || raw.signalPulses.count < 0) {
+            errors.push({ path: `${path}.signalPulses.count`, message: 'count must be >= 0' });
+          }
+          if (!isFiniteNumber(raw.signalPulses.speed)) {
+            errors.push({ path: `${path}.signalPulses.speed`, message: 'speed must be finite' });
+          }
+          if (raw.signalPulses.radius !== undefined && (!isFiniteNumber(raw.signalPulses.radius) || raw.signalPulses.radius <= 0)) {
+            errors.push({ path: `${path}.signalPulses.radius`, message: 'radius must be > 0' });
+          }
+          if (typeof raw.signalPulses.color !== 'string') {
+            errors.push({ path: `${path}.signalPulses.color`, message: 'color must be a string' });
+          }
+        }
+      }
+      if (raw.shape === 'arc') {
+        if (raw.startAngle !== undefined && !isFiniteNumber(raw.startAngle)) {
+          errors.push({ path: `${path}.startAngle`, message: 'startAngle must be finite' });
+        }
+        if (raw.endAngle !== undefined && !isFiniteNumber(raw.endAngle)) {
+          errors.push({ path: `${path}.endAngle`, message: 'endAngle must be finite' });
+        }
+      }
+      if (raw.shape === 'path') {
+        if (!isRecord(raw.path) || !isRecord(raw.path.viewBox) || !Array.isArray(raw.path.points)) {
+          errors.push({ path: `${path}.path`, message: 'path requires a viewBox and points array' });
+        } else {
+          if (raw.path.points.length < 2) {
+            errors.push({ path: `${path}.path.points`, message: 'Path requires at least two points' });
+          }
+          const vb = raw.path.viewBox;
+          for (const key of ['x', 'y', 'width', 'height'] as const) {
+            if (!isFiniteNumber(vb[key]) || (key === 'width' || key === 'height') && vb[key] <= 0) {
+              errors.push({ path: `${path}.path.viewBox.${key}`, message: 'viewBox values must be finite and dimensions positive' });
+            }
+          }
+          raw.path.points.forEach((point, pointIndex) => {
+            if (!isRecord(point) || !isFiniteNumber(point.x) || !isFiniteNumber(point.y)) {
+              errors.push({ path: `${path}.path.points[${pointIndex}]`, message: 'Path points require finite x and y values' });
+            }
+          });
+        }
+      }
       break;
     }
     case 'text': {
@@ -581,6 +744,55 @@ function validateLayer(
       }
       break;
     }
+    case 'counter': {
+      for (const key of ['from', 'to', 'startSec', 'durationSec', 'fontSize'] as const) {
+        if (!isFiniteNumber(raw[key])) errors.push({ path: `${path}.${key}`, message: `${key} must be finite` });
+      }
+      if (isFiniteNumber(raw.durationSec) && raw.durationSec < 0) {
+        errors.push({ path: `${path}.durationSec`, message: 'durationSec must be >= 0' });
+      }
+      if (isFiniteNumber(raw.fontSize) && raw.fontSize <= 0) {
+        errors.push({ path: `${path}.fontSize`, message: 'fontSize must be > 0' });
+      }
+      if (!isFiniteNumber(raw.decimals) || raw.decimals < 0 || raw.decimals > 6) {
+        errors.push({ path: `${path}.decimals`, message: 'decimals must be between 0 and 6' });
+      }
+      if (typeof raw.color !== 'string') errors.push({ path: `${path}.color`, message: 'color must be a string' });
+      if (raw.ease !== undefined && (typeof raw.ease !== 'string' || !VALID_EASINGS.has(raw.ease))) {
+        errors.push({ path: `${path}.ease`, message: `Unknown easing: ${String(raw.ease)}` });
+      }
+      break;
+    }
+    case 'callout': {
+      for (const key of ['targetX', 'targetY', 'labelX', 'labelY'] as const) {
+        if (!isFiniteNumber(raw[key])) errors.push({ path: `${path}.${key}`, message: `${key} must be finite` });
+      }
+      if (typeof raw.text !== 'string') errors.push({ path: `${path}.text`, message: 'text must be a string' });
+      if (typeof raw.color !== 'string') errors.push({ path: `${path}.color`, message: 'color must be a string' });
+      if (raw.elbowStyle !== undefined && raw.elbowStyle !== 'angled' && raw.elbowStyle !== 'straight') {
+        errors.push({ path: `${path}.elbowStyle`, message: 'elbowStyle must be angled or straight' });
+      }
+      if (raw.drawProgress !== undefined) validateAnimatableNumber(raw.drawProgress, `${path}.drawProgress`, errors);
+      break;
+    }
+    case 'fx': {
+      if (typeof raw.variant !== 'string' || !VALID_FX.has(raw.variant)) {
+        errors.push({ path: `${path}.variant`, message: `Invalid FX variant: ${String(raw.variant)}` });
+      }
+      for (const key of ['x', 'y', 'radius', 'startSec', 'durationSec'] as const) {
+        if (!isFiniteNumber(raw[key])) errors.push({ path: `${path}.${key}`, message: `${key} must be finite` });
+      }
+      if (isFiniteNumber(raw.radius) && raw.radius < 0) errors.push({ path: `${path}.radius`, message: 'radius must be >= 0' });
+      if (isFiniteNumber(raw.durationSec) && raw.durationSec <= 0) errors.push({ path: `${path}.durationSec`, message: 'durationSec must be > 0' });
+      if (typeof raw.color !== 'string') errors.push({ path: `${path}.color`, message: 'color must be a string' });
+      if (raw.count !== undefined && (!isFiniteNumber(raw.count) || raw.count < 0)) {
+        errors.push({ path: `${path}.count`, message: 'count must be >= 0' });
+      }
+      if (raw.seedOffset !== undefined && !isFiniteNumber(raw.seedOffset)) {
+        errors.push({ path: `${path}.seedOffset`, message: 'seedOffset must be finite' });
+      }
+      break;
+    }
     default:
       errors.push({ path: `${path}.type`, message: `Unknown layer type: ${String(raw.type)}` });
   }
@@ -624,10 +836,39 @@ export function validateSceneDocument(input: unknown): ValidationResult {
     if (!isRecord(input.camera)) {
       errors.push({ path: 'camera', message: 'camera must be an object' });
     } else {
-      for (const k of ['x', 'y', 'zoom', 'rotation'] as const) {
+      for (const k of ['x', 'y', 'zoom', 'rotation', 'tiltDeg'] as const) {
         if (input.camera[k] !== undefined) {
           validateAnimatableNumber(input.camera[k], `camera.${k}`, errors);
         }
+      }
+      if (input.camera.shake !== undefined) {
+        const shake = input.camera.shake;
+        if (!isRecord(shake)) {
+          errors.push({ path: 'camera.shake', message: 'shake must be an object' });
+        } else {
+          for (const key of ['startSec', 'durationSec', 'amp'] as const) {
+            if (!isFiniteNumber(shake[key])) errors.push({ path: `camera.shake.${key}`, message: `${key} must be finite` });
+          }
+          if (isFiniteNumber(shake.durationSec) && shake.durationSec < 0) {
+            errors.push({ path: 'camera.shake.durationSec', message: 'durationSec must be >= 0' });
+          }
+          if (shake.freq !== undefined && (!isFiniteNumber(shake.freq) || shake.freq <= 0)) {
+            errors.push({ path: 'camera.shake.freq', message: 'freq must be > 0' });
+          }
+        }
+      }
+    }
+  }
+
+  if (input.transitionIn !== undefined) {
+    if (!isRecord(input.transitionIn)) {
+      errors.push({ path: 'transitionIn', message: 'transitionIn must be an object' });
+    } else {
+      if (typeof input.transitionIn.type !== 'string' || !VALID_TRANSITIONS.has(input.transitionIn.type)) {
+        errors.push({ path: 'transitionIn.type', message: `Invalid transition type: ${String(input.transitionIn.type)}` });
+      }
+      if (!isFiniteNumber(input.transitionIn.durationSec) || input.transitionIn.durationSec < 0) {
+        errors.push({ path: 'transitionIn.durationSec', message: 'durationSec must be >= 0' });
       }
     }
   }
