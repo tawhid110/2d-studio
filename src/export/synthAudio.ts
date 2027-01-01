@@ -4,9 +4,9 @@
  * Zero Web Audio API or DOM dependencies (runs identically in Worker & Node/Vitest).
  */
 
-import { hashSigned } from '../core/math';
+import { getAudioCueDuration, resolveAudioCues, synthesizeCueSample } from '../core/audioCues';
 import { getDocumentDuration } from '../core/evaluate';
-import type { AudioCueSpec, SceneDocument } from '../core/schema';
+import type { SceneDocument } from '../core/schema';
 
 export const AUDIO_SAMPLE_RATE = 48_000;
 export const AUDIO_CHANNELS = 2;
@@ -25,74 +25,6 @@ function softLimit(x: number): number {
   return Math.tanh(x * 1.15) * 0.86;
 }
 
-function evalCueSample(
-  cue: AudioCueSpec,
-  dt: number,
-  seed: number,
-  sampleIndex: number,
-): [number, number] {
-  if (dt < 0 || dt > 0.55) return [0, 0];
-  const gain = cue.gain ?? 0.35;
-
-  switch (cue.kind) {
-    case 'kick': {
-      const env = Math.exp(-dt * 14);
-      const freq = (cue.pitchHz ?? 56) + 95 * Math.exp(-dt * 32);
-      const phase = 2 * Math.PI * (freq * dt);
-      const s = Math.sin(phase) * env * gain;
-      return [s, s];
-    }
-    case 'pulse': {
-      const env = Math.exp(-dt * 9.5) * Math.min(1, dt / 0.008);
-      const baseHz = cue.pitchHz ?? 220;
-      const s = (Math.sin(2 * Math.PI * baseHz * dt) + 0.35 * Math.sin(2 * Math.PI * baseHz * 1.5 * dt)) * env * gain * 0.65;
-      return [s * 0.96, s * 1.04];
-    }
-    case 'chime': {
-      const env = Math.exp(-dt * 5.2) * Math.min(1, dt / 0.004);
-      const f = cue.pitchHz ?? 587.33;
-      const l = (Math.sin(2 * Math.PI * f * dt) + 0.4 * Math.sin(2 * Math.PI * f * 2.002 * dt)) * env * gain * 0.55;
-      const r = (Math.sin(2 * Math.PI * f * 1.003 * dt) + 0.4 * Math.sin(2 * Math.PI * f * 2.0 * dt)) * env * gain * 0.55;
-      return [l, r];
-    }
-    case 'whoosh': {
-      const env = Math.sin(Math.min(1, dt / 0.38) * Math.PI) * Math.exp(-dt * 3.5);
-      const noiseL = hashSigned(seed ^ 0x1a2b, sampleIndex);
-      const noiseR = hashSigned(seed ^ 0x3c4d, sampleIndex);
-      // Simple deterministic resonant sweep overlay
-      const sweepHz = 180 + dt * 920;
-      const tone = Math.sin(2 * Math.PI * sweepHz * dt) * 0.25;
-      return [(noiseL * 0.35 + tone) * env * gain, (noiseR * 0.35 + tone) * env * gain];
-    }
-    case 'accent': {
-      const env = Math.exp(-dt * 18) * Math.min(1, dt / 0.002);
-      const f = cue.pitchHz ?? 880;
-      const s = (Math.sin(2 * Math.PI * f * dt) + 0.5 * Math.sin(2 * Math.PI * f * 1.5 * dt)) * env * gain * 0.5;
-      return [s * 1.05, s * 0.95];
-    }
-    case 'impact': {
-      const env = Math.exp(-dt * 11) * Math.min(1, dt / 0.0015);
-      const frequency = (cue.pitchHz ?? 72) + 58 * Math.exp(-dt * 24);
-      const body = Math.sin(2 * Math.PI * frequency * dt);
-      const knock = Math.sin(2 * Math.PI * frequency * 2.7 * dt) * Math.exp(-dt * 32) * 0.25;
-      const sample = (body + knock) * env * gain * 0.75;
-      return [sample, sample * 0.92];
-    }
-    case 'pop': {
-      const env = Math.exp(-dt * 20) * Math.min(1, dt / 0.001);
-      const frequency = (cue.pitchHz ?? 620) + 540 * Math.exp(-dt * 38);
-      const sample = Math.sin(2 * Math.PI * frequency * dt) * env * gain * 0.55;
-      return [sample, sample * 1.04];
-    }
-    case 'tick': {
-      const env = Math.exp(-dt * 72) * Math.min(1, dt / 0.0006);
-      const frequency = cue.pitchHz ?? 1450;
-      const sample = (Math.sin(2 * Math.PI * frequency * dt) + 0.18 * Math.sin(2 * Math.PI * frequency * 2.1 * dt)) * env * gain * 0.42;
-      return [sample * 0.96, sample];
-    }
-  }
-}
-
 /**
  * Generates a deterministic stereo chunk of 48kHz Float32 planar PCM audio
  * for frames [startFrame, startFrame + frameCount).
@@ -105,11 +37,7 @@ export function synthesizeAudioChunk(
 ): StereoAudioChunk {
   const n = Math.max(1, Math.floor(frameCount));
   const planarData = new Float32Array(n * AUDIO_CHANNELS);
-  const sceneCues = (doc.scenes ?? []).flatMap((scene, index) => {
-    const start = (doc.scenes ?? []).slice(0, index).reduce((sum, prior) => sum + prior.duration, 0);
-    return (scene.audioCues ?? []).map((cue) => ({ ...cue, t: start + cue.t }));
-  });
-  const cues = [...(doc.audioCues ?? []), ...sceneCues];
+  const cues = resolveAudioCues(doc);
   const duration = Math.max(0.1, getDocumentDuration(doc));
   const seed = doc.seed | 0;
 
@@ -144,8 +72,8 @@ export function synthesizeAudioChunk(
     for (let c = 0; c < cues.length; c++) {
       const cue = cues[c];
       const dt = t - cue.t;
-      if (dt >= 0 && dt <= 0.55) {
-        const [cl, cr] = evalCueSample(cue, dt, seed + c * 97, absFrame);
+      if (dt >= 0 && dt <= getAudioCueDuration(cue.kind)) {
+        const [cl, cr] = synthesizeCueSample(cue, dt, seed + c * 97, absFrame);
         left += cl;
         right += cr;
       }
