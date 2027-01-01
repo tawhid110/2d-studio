@@ -41,6 +41,7 @@ export interface ExportStartMessage {
   type: 'start';
   jobId: string;
   doc: SceneDocument;
+  previousScene?: SceneDocument;
   formatPreference: ExportFormatPreference;
 }
 
@@ -305,7 +306,7 @@ function postWorkerMessage(msg: WorkerOutMessage, transfer?: Transferable[]): vo
 }
 
 async function runExportJob(msg: ExportStartMessage): Promise<void> {
-  const { jobId, doc, formatPreference } = msg;
+  const { jobId, doc, previousScene, formatPreference } = msg;
   const startedAt = performance.now();
   const ledger = new ResourceLedger(128);
   let targetSetup: TargetSetup | null = null;
@@ -441,7 +442,7 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
       checkCanceled();
 
       const timestamp = frameIdx * frameDurationSec;
-      const evaluated = evalSceneAt(doc, timestamp);
+      const evaluated = evalSceneAt(doc, timestamp, previousScene);
       drawEvaluatedFrame(ctx, evaluated, assets, EXPORT_RENDER_PROFILE);
 
       await videoSource.add(timestamp, frameDurationSec, {

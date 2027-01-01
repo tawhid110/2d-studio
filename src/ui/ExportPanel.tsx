@@ -13,6 +13,7 @@ import type { ExportFormatPreference } from '../export/exportWorker';
 
 export interface ExportPanelProps {
   doc: SceneDocument;
+  previousScene?: SceneDocument;
 }
 
 const FORMAT_OPTIONS: readonly { value: ExportFormatPreference; label: string }[] = [
@@ -21,7 +22,7 @@ const FORMAT_OPTIONS: readonly { value: ExportFormatPreference; label: string }[
   { value: 'webm', label: 'WebM' },
 ];
 
-export function ExportPanel({ doc }: ExportPanelProps) {
+export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
   const controller = useMemo(() => new ExportController(), []);
   const capabilities = useMemo(() => probeExportCapabilities(), []);
 
@@ -42,7 +43,7 @@ export function ExportPanel({ doc }: ExportPanelProps) {
   const totalFrames = Math.round(doc.duration * doc.fps);
 
   const handleStart = () => {
-    void controller.startExport(doc, formatPref);
+    void controller.startExport(doc, formatPref, previousScene);
   };
 
   const handleCancel = () => {

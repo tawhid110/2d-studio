@@ -6,6 +6,9 @@
 
 import type {
   EvaluatedBackgroundLayer,
+  EvaluatedCalloutLayer,
+  EvaluatedCounterLayer,
+  EvaluatedFxLayer,
   EvaluatedFrame,
   EvaluatedLayer,
   EvaluatedPlane25DLayer,
@@ -17,7 +20,7 @@ import type {
 } from './evaluate';
 import { resolveCanvasFontString } from './fonts';
 import type { RenderProfile } from './governor';
-import { applyEasing, clamp } from './math';
+import { applyEasing, clamp, hash01, lerp } from './math';
 import { projectConvexSolid, projectTiltedPlane, shadeHexColor } from './projector25d';
 import { solveStickRig } from './rig';
 import { layoutMultilineText } from './textLayout';
@@ -147,6 +150,81 @@ function drawShapeLayer(
     ctx.lineDashOffset = -layer.dashOffset;
   }
 
+  const pathPoints = (): Array<{ x: number; y: number }> => {
+    if (layer.shape === 'line' || layer.shape === 'arrow') {
+      return [{ x: 0, y: 0 }, { x: layer.x2, y: layer.y2 }];
+    }
+    if (layer.shape === 'arc') {
+      const points: Array<{ x: number; y: number }> = [];
+      const samples = Math.max(12, Math.ceil(Math.abs(layer.endAngle - layer.startAngle) * 24));
+      for (let i = 0; i <= samples; i++) {
+        const angle = layer.startAngle + (layer.endAngle - layer.startAngle) * (i / samples);
+        points.push({ x: Math.cos(angle) * layer.radius, y: Math.sin(angle) * layer.radius });
+      }
+      return points;
+    }
+    if (layer.shape === 'path' && layer.path) {
+      const { viewBox, points } = layer.path;
+      return points.map((point) => ({
+        x: ((point.x - viewBox.x) / viewBox.width - 0.5) * layer.width,
+        y: ((point.y - viewBox.y) / viewBox.height - 0.5) * layer.height,
+      }));
+    }
+    return [];
+  };
+  const vectorPoints = pathPoints();
+  const vectorLength = vectorPoints.reduce((total, point, index) => {
+    if (index === 0) return total;
+    return total + Math.hypot(point.x - vectorPoints[index - 1].x, point.y - vectorPoints[index - 1].y);
+  }, 0);
+  const strokeVector = (progress: number) => {
+    if (vectorPoints.length < 2 || vectorLength <= 0 || progress <= 0) return;
+    ctx.beginPath();
+    ctx.moveTo(vectorPoints[0].x, vectorPoints[0].y);
+    for (let i = 1; i < vectorPoints.length; i++) ctx.lineTo(vectorPoints[i].x, vectorPoints[i].y);
+    if (progress < 0.999) {
+      ctx.setLineDash([vectorLength * progress, Math.max(0.01, vectorLength)]);
+      ctx.lineDashOffset = 0;
+    }
+    ctx.strokeStyle = layer.stroke ?? '#F4F4F5';
+    ctx.lineWidth = layer.lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.setLineDash(progress >= 0.999 ? layer.dash ?? [] : []);
+    ctx.lineDashOffset = progress >= 0.999 ? -layer.dashOffset : 0;
+  };
+  const drawPulses = () => {
+    const pulses = layer.signalPulses;
+    if (!pulses || vectorPoints.length < 2 || vectorLength <= 0) return;
+    const segments: number[] = [];
+    for (let i = 1; i < vectorPoints.length; i++) {
+      segments.push(Math.hypot(vectorPoints[i].x - vectorPoints[i - 1].x, vectorPoints[i].y - vectorPoints[i - 1].y));
+    }
+    const count = Math.min(32, Math.max(0, Math.round(pulses.count)));
+    ctx.save();
+    ctx.fillStyle = pulses.color;
+    ctx.shadowColor = pulses.color;
+    ctx.shadowBlur = Math.max(5, (pulses.radius ?? 5) * 2);
+    for (let i = 0; i < count; i++) {
+      const normalized = ((layer.time * pulses.speed + i / count) % 1 + 1) % 1;
+      if (normalized > layer.drawProgress) continue;
+      let remaining = normalized * vectorLength;
+      let segment = 0;
+      while (segment < segments.length - 1 && remaining > segments[segment]) {
+        remaining -= segments[segment];
+        segment++;
+      }
+      const a = vectorPoints[segment];
+      const b = vectorPoints[segment + 1];
+      const u = segments[segment] > 0 ? remaining / segments[segment] : 0;
+      ctx.beginPath();
+      ctx.arc(lerp(a.x, b.x, u), lerp(a.y, b.y, u), pulses.radius ?? 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
   switch (layer.shape) {
     case 'rect': {
       drawRoundedRectPath(
@@ -207,13 +285,42 @@ function drawShapeLayer(
       break;
     }
     case 'line': {
+      strokeVector(layer.drawProgress);
+      drawPulses();
+      break;
+    }
+    case 'arrow': {
+      strokeVector(layer.drawProgress);
+      if (layer.drawProgress >= 0.999 && vectorPoints.length >= 2) {
+        const end = vectorPoints[vectorPoints.length - 1];
+        const prev = vectorPoints[vectorPoints.length - 2];
+        const angle = Math.atan2(end.y - prev.y, end.x - prev.x);
+        const head = Math.max(12, layer.lineWidth * 3);
+        ctx.beginPath();
+        ctx.moveTo(end.x, end.y);
+        ctx.lineTo(end.x - Math.cos(angle - 0.48) * head, end.y - Math.sin(angle - 0.48) * head);
+        ctx.moveTo(end.x, end.y);
+        ctx.lineTo(end.x - Math.cos(angle + 0.48) * head, end.y - Math.sin(angle + 0.48) * head);
+        ctx.strokeStyle = layer.stroke ?? '#F4F4F5';
+        ctx.lineWidth = layer.lineWidth;
+        ctx.stroke();
+      }
+      drawPulses();
+      break;
+    }
+    case 'arc': {
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(layer.x2, layer.y2);
+      ctx.arc(0, 0, Math.max(1, layer.radius), layer.startAngle, layer.startAngle + (layer.endAngle - layer.startAngle) * layer.drawProgress);
       ctx.strokeStyle = layer.stroke ?? '#F4F4F5';
       ctx.lineWidth = layer.lineWidth;
       ctx.lineCap = 'round';
       ctx.stroke();
+      drawPulses();
+      break;
+    }
+    case 'path': {
+      strokeVector(layer.drawProgress);
+      drawPulses();
       break;
     }
     case 'wave': {
@@ -813,6 +920,129 @@ function drawSplitCompareLayer(
   ctx.restore();
 }
 
+function drawCounterLayer(ctx: AnyCanvas2DContext, layer: EvaluatedCounterLayer): void {
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX * layer.scale, layer.transform.scaleY * layer.scale);
+  ctx.font = resolveCanvasFontString(layer.fontFamily, layer.fontSize, layer.fontWeight);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = layer.color;
+  ctx.shadowColor = layer.color;
+  ctx.shadowBlur = 12;
+  ctx.fillText(layer.formatted, 0, 0);
+  if (layer.label) {
+    ctx.shadowBlur = 0;
+    ctx.font = resolveCanvasFontString('Inter', Math.max(12, layer.fontSize * 0.28), 600);
+    ctx.fillStyle = 'rgba(244,244,245,0.72)';
+    ctx.fillText(layer.label, 0, layer.fontSize * 0.78);
+  }
+  ctx.restore();
+}
+
+function drawCalloutLayer(ctx: AnyCanvas2DContext, layer: EvaluatedCalloutLayer): void {
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  const fontSize = 24;
+  ctx.font = resolveCanvasFontString('Inter', fontSize, 700);
+  const pillWidth = Math.max(96, ctx.measureText(layer.text).width + 36);
+  const pillHeight = 48;
+  const labelLeft = layer.labelX - pillWidth * 0.5;
+  const labelRight = layer.labelX + pillWidth * 0.5;
+  const labelBottom = layer.labelY + pillHeight * 0.5;
+  const labelTop = layer.labelY - pillHeight * 0.5;
+  const attachX = layer.targetX < layer.labelX ? labelLeft : labelRight;
+  const attachY = clamp(layer.targetY, labelTop + 8, labelBottom - 8);
+
+  ctx.beginPath();
+  ctx.moveTo(layer.targetX, layer.targetY);
+  if (layer.elbowStyle === 'angled') {
+    const bendX = lerp(layer.targetX, attachX, 0.58);
+    ctx.lineTo(bendX, layer.targetY);
+    ctx.lineTo(attachX, attachY);
+  } else {
+    ctx.lineTo(attachX, attachY);
+  }
+  const lineLength = Math.hypot(attachX - layer.targetX, attachY - layer.targetY);
+  ctx.setLineDash([lineLength * layer.drawProgress, Math.max(lineLength, 0.01)]);
+  ctx.strokeStyle = layer.color;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const pulse = 1 + 0.16 * Math.sin(layer.time * 7);
+  ctx.beginPath();
+  ctx.arc(layer.targetX, layer.targetY, 8 * pulse, 0, Math.PI * 2);
+  ctx.fillStyle = layer.color;
+  ctx.shadowColor = layer.color;
+  ctx.shadowBlur = 14;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  drawRoundedRectPath(ctx, labelLeft, labelTop, pillWidth, pillHeight, 14);
+  ctx.fillStyle = '#09090B';
+  ctx.fill();
+  ctx.strokeStyle = layer.color;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#FAFAFA';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(layer.text, layer.labelX, layer.labelY);
+  ctx.restore();
+}
+
+function drawFxLayer(ctx: AnyCanvas2DContext, layer: EvaluatedFxLayer, time: number): void {
+  const p = layer.progress;
+  const fade = 1 - applyEasing('easeInOutCubic', p);
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity * fade;
+  ctx.translate(layer.x, layer.y);
+  ctx.strokeStyle = layer.color;
+  ctx.fillStyle = layer.color;
+  ctx.lineWidth = Math.max(2, layer.radius * 0.035);
+  ctx.shadowColor = layer.color;
+  ctx.shadowBlur = 16;
+
+  if (layer.variant === 'pulse_rings') {
+    for (let i = 0; i < 3; i++) {
+      const phase = (p + i / 3) % 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, layer.radius * phase, 0, Math.PI * 2);
+      ctx.globalAlpha = layer.transform.opacity * (1 - phase) * 0.8;
+      ctx.stroke();
+    }
+  } else if (layer.variant === 'scan_beam') {
+    const y = lerp(-layer.radius, layer.radius, p);
+    ctx.beginPath();
+    ctx.moveTo(-layer.radius, y);
+    ctx.lineTo(layer.radius, y);
+    ctx.lineWidth = Math.max(3, layer.radius * 0.08);
+    ctx.stroke();
+  } else {
+    const count = layer.variant === 'starburst' ? Math.max(8, layer.count) : layer.count;
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + hash01(layer.seed, i) * 0.22;
+      if (layer.variant === 'starburst') {
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(angle) * layer.radius * 0.22, Math.sin(angle) * layer.radius * 0.22);
+        ctx.lineTo(Math.cos(angle) * layer.radius * (0.45 + p * 0.55), Math.sin(angle) * layer.radius * (0.45 + p * 0.55));
+        ctx.stroke();
+      } else {
+        const distance = layer.radius * p * (0.45 + hash01(layer.seed, i + 71) * 0.55);
+        const size = Math.max(2, layer.radius * (0.035 + 0.02 * Math.sin(time * 16 + i)));
+        ctx.beginPath();
+        ctx.arc(Math.cos(angle) * distance, Math.sin(angle) * distance, size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
 function drawLayer(
   ctx: AnyCanvas2DContext,
   layer: EvaluatedLayer,
@@ -841,6 +1071,15 @@ function drawLayer(
     case 'splitCompare':
       drawSplitCompareLayer(ctx, layer);
       break;
+    case 'counter':
+      drawCounterLayer(ctx, layer);
+      break;
+    case 'callout':
+      drawCalloutLayer(ctx, layer);
+      break;
+    case 'fx':
+      drawFxLayer(ctx, layer, frame.time);
+      break;
   }
 }
 
@@ -849,39 +1088,58 @@ function drawLayer(
  * Worker OffscreenCanvasRenderingContext2D.
  * Scales seamlessly from virtual scene dimensions (e.g. 1080x1920) to actual backing canvas pixels.
  */
-export function drawEvaluatedFrame(
+function drawSingleFrame(
   ctx: AnyCanvas2DContext,
   frame: EvaluatedFrame,
-  _assets: RenderAssets,
   profile: RenderProfile,
+  clear = true,
 ): void {
   const targetWidth = ctx.canvas.width;
   const targetHeight = ctx.canvas.height;
   if (targetWidth <= 0 || targetHeight <= 0) return;
 
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, targetWidth, targetHeight);
+  if (clear) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, targetWidth, targetHeight);
+  }
 
   const scaleX = targetWidth / frame.width;
   const scaleY = targetHeight / frame.height;
   ctx.scale(scaleX, scaleY);
 
-  // Separate background layers (screen-locked) from world layers (camera-transformed)
+  // Backgrounds default to screen-locked; an explicit parallax factor adds a camera-following layer.
   const bgLayers: EvaluatedLayer[] = [];
   const worldLayers: EvaluatedLayer[] = [];
+  const pinnedLayers: EvaluatedLayer[] = [];
 
   for (let i = 0; i < frame.layers.length; i++) {
     const l = frame.layers[i];
     if (l.type === 'background') bgLayers.push(l);
+    else if (l.screenSpace) pinnedLayers.push(l);
     else worldLayers.push(l);
   }
 
   for (let i = 0; i < bgLayers.length; i++) {
-    drawLayer(ctx, bgLayers[i], frame, profile);
+    const background = bgLayers[i];
+    if (background.type === 'background' && background.parallax > 0) {
+      ctx.save();
+      const amount = background.parallax;
+      const cx = frame.width * 0.5;
+      const cy = frame.height * 0.5;
+      ctx.translate(cx, cy);
+      ctx.rotate(frame.camera.rotation * amount);
+      const parallaxZoom = Math.max(1.02, 1 + (frame.camera.zoom - 1) * amount);
+      ctx.scale(parallaxZoom, parallaxZoom);
+      ctx.translate(-cx - frame.camera.x * amount, -cy - frame.camera.y * amount);
+      drawLayer(ctx, background, frame, profile);
+      ctx.restore();
+    } else {
+      drawLayer(ctx, background, frame, profile);
+    }
   }
 
-  // Apply virtual camera around stage center
+  // Apply virtual camera around stage center to world nodes.
   ctx.save();
   const cx = frame.width * 0.5;
   const cy = frame.height * 0.5;
@@ -895,5 +1153,54 @@ export function drawEvaluatedFrame(
   }
 
   ctx.restore();
+  for (let i = 0; i < pinnedLayers.length; i++) {
+    drawLayer(ctx, pinnedLayers[i], frame, profile);
+  }
+  ctx.restore();
+}
+
+export function drawEvaluatedFrame(
+  ctx: AnyCanvas2DContext,
+  frame: EvaluatedFrame,
+  _assets: RenderAssets,
+  profile: RenderProfile,
+): void {
+  const transition = frame.transition;
+  if (!transition) {
+    drawSingleFrame(ctx, frame, profile);
+    return;
+  }
+  if (transition.type === 'cut') {
+    drawSingleFrame(ctx, transition.progress < 1 ? transition.outgoing : frame, profile);
+    return;
+  }
+
+  drawSingleFrame(ctx, transition.outgoing, profile);
+  ctx.save();
+  const { progress } = transition;
+  if (transition.type === 'fade' || transition.type === 'zoom_punch') {
+    ctx.globalAlpha *= progress;
+  } else if (transition.type === 'wipe_left') {
+    ctx.beginPath();
+    ctx.rect(0, 0, ctx.canvas.width * progress, ctx.canvas.height);
+    ctx.clip();
+  } else if (transition.type === 'wipe_up') {
+    const revealHeight = ctx.canvas.height * progress;
+    ctx.beginPath();
+    ctx.rect(0, ctx.canvas.height - revealHeight, ctx.canvas.width, revealHeight);
+    ctx.clip();
+  }
+
+  let incoming = frame;
+  if (transition.type === 'zoom_punch') {
+    incoming = {
+      ...frame,
+      camera: {
+        ...frame.camera,
+        zoom: frame.camera.zoom * (1.18 - progress * 0.18),
+      },
+    };
+  }
+  drawSingleFrame(ctx, incoming, profile, false);
   ctx.restore();
 }

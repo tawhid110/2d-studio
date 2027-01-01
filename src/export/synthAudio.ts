@@ -69,6 +69,26 @@ function evalCueSample(
       const s = (Math.sin(2 * Math.PI * f * dt) + 0.5 * Math.sin(2 * Math.PI * f * 1.5 * dt)) * env * gain * 0.5;
       return [s * 1.05, s * 0.95];
     }
+    case 'impact': {
+      const env = Math.exp(-dt * 11) * Math.min(1, dt / 0.0015);
+      const frequency = (cue.pitchHz ?? 72) + 58 * Math.exp(-dt * 24);
+      const body = Math.sin(2 * Math.PI * frequency * dt);
+      const knock = Math.sin(2 * Math.PI * frequency * 2.7 * dt) * Math.exp(-dt * 32) * 0.25;
+      const sample = (body + knock) * env * gain * 0.75;
+      return [sample, sample * 0.92];
+    }
+    case 'pop': {
+      const env = Math.exp(-dt * 20) * Math.min(1, dt / 0.001);
+      const frequency = (cue.pitchHz ?? 620) + 540 * Math.exp(-dt * 38);
+      const sample = Math.sin(2 * Math.PI * frequency * dt) * env * gain * 0.55;
+      return [sample, sample * 1.04];
+    }
+    case 'tick': {
+      const env = Math.exp(-dt * 72) * Math.min(1, dt / 0.0006);
+      const frequency = cue.pitchHz ?? 1450;
+      const sample = (Math.sin(2 * Math.PI * frequency * dt) + 0.18 * Math.sin(2 * Math.PI * frequency * 2.1 * dt)) * env * gain * 0.42;
+      return [sample * 0.96, sample];
+    }
   }
 }
 

@@ -23,6 +23,7 @@ export default function App() {
   const [demoKey, setDemoKey] = useState<DemoKey>('tech');
   const [aspect, setAspect] = useState<AspectPreset>('9:16');
   const [doc, setDoc] = useState<SceneDocument>(() => buildDemo('tech', '9:16'));
+  const [previousScene, setPreviousScene] = useState<SceneDocument>();
   // Frame-Time Governor strictly defaults to lowest tier ('eco')
   const [governorMode, setGovernorMode] = useState<GovernorMode>('eco');
   const [fontsReady, setFontsReady] = useState(false);
@@ -53,16 +54,19 @@ export default function App() {
   }, []);
 
   const handleSelectDemo = (nextDemo: DemoKey) => {
+    setPreviousScene(doc);
     setDemoKey(nextDemo);
     setDoc(buildDemo(nextDemo, aspect));
   };
 
   const handleSelectAspect = (nextAspect: AspectPreset) => {
+    setPreviousScene(doc);
     setAspect(nextAspect);
     setDoc(buildDemo(demoKey, nextAspect));
   };
 
   const handleResetDemo = () => {
+    setPreviousScene(undefined);
     setDoc(buildDemo(demoKey, aspect));
   };
 
@@ -168,6 +172,7 @@ export default function App() {
 
             <StagePreview
               doc={doc}
+              previousScene={previousScene}
               governorMode={governorMode}
               ledger={ledger}
               fontsReady={fontsReady}
@@ -197,7 +202,7 @@ export default function App() {
               </div>
             </div>
 
-            <ExportPanel doc={doc} />
+            <ExportPanel doc={doc} previousScene={previousScene} />
 
             <JsonDrawer
               doc={doc}

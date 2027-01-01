@@ -5,6 +5,7 @@
  */
 
 import { SCENE_SCHEMA_VERSION, type AspectPreset, type SceneDocument } from '../core/schema';
+import { getStageSafeZones } from '../core/layout';
 
 export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocument {
   const isLandscape = aspect === '16:9';
@@ -12,6 +13,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
   const height = isLandscape ? 1080 : 1920;
   const cx = width * 0.5;
   const cy = height * 0.5;
+  const safeZones = getStageSafeZones(aspect);
 
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
@@ -24,6 +26,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
     fps: 30,
     duration: 10,
     seed: 202609,
+    transitionIn: { type: 'zoom_punch', durationSec: 0.45 },
     camera: {
       x: 0,
       y: 0,
@@ -34,6 +37,13 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
         { t: 7.4, value: 1.03, easing: 'linear' },
         { t: 8.2, value: 1.0, easing: 'easeOutQuart' },
       ],
+      tiltDeg: [
+        { t: 0, value: 0 },
+        { t: 3.2, value: 0.35, easing: 'easeOutQuart' },
+        { t: 4.0, value: 0, easing: 'easeOutQuart' },
+        { t: 10, value: 0, easing: 'linear' },
+      ],
+      shake: { startSec: 2.9, durationSec: 0.3, amp: 6, freq: 22 },
     },
     audioCues: [
       { t: 0.12, kind: 'kick', pitchHz: 62, gain: 0.4 },
@@ -47,6 +57,9 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
       { t: 7.3, kind: 'kick', pitchHz: 66, gain: 0.42 },
       { t: 7.9, kind: 'chime', pitchHz: 1046.5, gain: 0.32 },
       { t: 9.0, kind: 'pulse', pitchHz: 329.63, gain: 0.24 },
+      { t: 0.2, kind: 'pop', pitchHz: 640, gain: 0.15 },
+      { t: 2.9, kind: 'impact', gain: 0.2 },
+      { t: 7.3, kind: 'tick', pitchHz: 1480, gain: 0.14 },
     ],
     layers: [
       // 1. Warm charcoal-slate studio backdrop
@@ -60,6 +73,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
         style: 'linearGradient',
         angleDeg: 165,
         colors: ['#141419', '#1B1924', '#0C0C10'],
+        parallax: 0.06,
         grid: {
           enabled: true,
           spacing: 80,
@@ -67,6 +81,30 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
           lineWidth: 1,
           dotRadius: 1.5,
           scrollSpeedY: 0,
+        },
+      },
+
+      {
+        id: 'skit-reveal-arrow',
+        name: 'Progressive Reveal Arrow',
+        type: 'shape',
+        shape: 'arrow',
+        startTime: 0.35,
+        endTime: 10,
+        zIndex: 4,
+        x2: 180,
+        y2: -90,
+        stroke: '#FBBF24',
+        lineWidth: 4,
+        drawProgress: [
+          { t: 0.35, value: 0 },
+          { t: 0.9, value: 1, easing: 'easeOutQuart' },
+          { t: 10, value: 1, easing: 'linear' },
+        ],
+        signalPulses: { count: 1, speed: 0.42, color: '#FEF3C7', radius: 5 },
+        transform: {
+          x: isLandscape ? 600 : 250,
+          y: isLandscape ? 380 : 420,
         },
       },
 
@@ -302,7 +340,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
           x: {
             kind: 'spring',
             from: isLandscape ? -140 : -160,
-            to: isLandscape ? 370 : cx - 190,
+            to: isLandscape ? 500 : cx - 275,
             startTime: 0.05,
             spring: { stiffness: 150, damping: 16, mass: 1 },
           },
@@ -435,6 +473,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
         lineHeight: 1.3,
         align: isLandscape ? 'left' : 'center',
         direction: 'ltr',
+        screenSpace: true,
         revealStart: 0.45,
         revealDuration: 0.4,
         transform: {
@@ -443,6 +482,65 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
           opacity: 1,
         },
       },
+        {
+          id: 'skit-counter',
+          name: 'Universal Counter',
+          type: 'counter',
+          startTime: 0,
+          endTime: 10,
+          zIndex: 13,
+          from: 0,
+          to: 60,
+          startSec: 7.1,
+          durationSec: 0.8,
+          decimals: 0,
+          suffix: ' FPS',
+          ease: 'easeOutQuart',
+          color: '#34D399',
+          fontSize: isLandscape ? 46 : 50,
+          label: 'Frame rate',
+          transform: {
+            x: isLandscape ? cx + 560 : cx,
+            y: safeZones.centerHero.y + safeZones.centerHero.height - (isLandscape ? 80 : 90),
+          },
+        },
+        {
+          id: 'skit-point-callout',
+          name: 'Universal Callout',
+          type: 'callout',
+          startTime: 1.0,
+          endTime: 2.5,
+          zIndex: 14,
+          targetX: isLandscape ? 500 : 250,
+          targetY: isLandscape ? height - 340 : height - 520,
+          labelX: safeZones.centerHero.x + safeZones.centerHero.width - 150,
+          labelY: safeZones.centerHero.y + 100,
+          text: 'Signal path',
+          color: '#FBBF24',
+          elbowStyle: 'straight',
+          drawProgress: [
+            { t: 1.0, value: 0 },
+            { t: 1.4, value: 1, easing: 'easeOutQuart' },
+            { t: 2.5, value: 1, easing: 'linear' },
+          ],
+        },
+        {
+          id: 'skit-impact-fx',
+          name: 'Kinetic Burst',
+          type: 'fx',
+          variant: 'starburst',
+          startTime: 7.15,
+          endTime: 8.15,
+          zIndex: 12,
+          x: isLandscape ? cx + 380 : cx,
+          y: isLandscape ? cy + 120 : cy + 180,
+          radius: isLandscape ? 150 : 190,
+          color: '#34D399',
+          startSec: 7.15,
+          durationSec: 0.8,
+          seedOffset: 29,
+          count: 18,
+        },
     ],
   };
 }

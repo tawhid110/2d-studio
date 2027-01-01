@@ -100,4 +100,20 @@ describe('Deterministic math, evaluation, 2.5D projection, rig, and audio', () =
     expect(chunk1.planarData).toEqual(chunk2.planarData);
     expect(chunk1.planarData.length).toBe(2048);
   });
+
+  it('synthesizes impact, pop, whoosh, and tick cues bit-exactly', () => {
+    const doc = {
+      ...DEMO_TECH_EXPLAIN,
+      audioCues: [
+        { t: 0, kind: 'impact' as const },
+        { t: 0.1, kind: 'pop' as const },
+        { t: 0.2, kind: 'whoosh' as const },
+        { t: 0.3, kind: 'tick' as const },
+      ],
+    };
+    const first = synthesizeAudioChunk(doc, 0, 24_000);
+    const second = synthesizeAudioChunk(doc, 0, 24_000);
+    expect(first.planarData).toEqual(second.planarData);
+    expect(first.planarData.every(Number.isFinite)).toBe(true);
+  });
 });
