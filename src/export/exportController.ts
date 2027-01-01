@@ -21,11 +21,19 @@ import {
   getFirstEncodableVideoCodec,
 } from 'mediabunny';
 
+import {
+  DIAGNOSTIC_CODES,
+  createDiagnostic,
+  errorToDiagnostic,
+  formatDiagnostic,
+  type ForgeDiagnostic,
+} from '../core/diagnostics';
 import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
 import { ensureStudioFontsLoaded } from '../core/fonts';
 import { EXPORT_RENDER_PROFILE } from '../core/governor';
 import { drawEvaluatedFrame } from '../core/render';
 import type { SceneDocument } from '../core/schema';
+import type { LocalAssetRegistry } from '../features/assets';
 import type {
   ExportFormatPreference,
   ExportStorageMode,
@@ -59,6 +67,7 @@ export interface ExportStateSnapshot {
   downloadUrl: string | null;
   fileName: string | null;
   errorMessage: string | null;
+  errorDiagnostic: ForgeDiagnostic | null;
 }
 
 export interface ExportCapabilities {
@@ -105,6 +114,7 @@ export function createInitialExportState(): ExportStateSnapshot {
     downloadUrl: null,
     fileName: null,
     errorMessage: null,
+    errorDiagnostic: null,
   };
 }
 
@@ -157,7 +167,15 @@ export class ExportController {
         this.wakeLock = await nav.wakeLock.request('screen');
         this.emit({ wakeLockActive: true });
       }
-    } catch {
+    } catch (err) {
+      console.warn(
+        formatDiagnostic(
+          errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_WAKELOCK_FAILED, err, {
+            severity: 'warning',
+            prefix: 'Screen Wake Lock request declined',
+          }),
+        ),
+      );
       this.emit({ wakeLockActive: false });
     }
   }
@@ -166,8 +184,15 @@ export class ExportController {
     if (this.wakeLock && !this.wakeLock.released) {
       try {
         await this.wakeLock.release();
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn(
+          formatDiagnostic(
+            errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_WAKELOCK_RELEASE_FAILED, err, {
+              severity: 'warning',
+              prefix: 'Screen Wake Lock release failed',
+            }),
+          ),
+        );
       }
     }
     this.wakeLock = null;
@@ -205,10 +230,17 @@ export class ExportController {
     void this.releaseWakeLock();
     this.detachVisibilityHandler();
     if (this.state.status === 'running') {
+      const diagnostic = createDiagnostic({
+        stage: 'EXPORT',
+        severity: 'warning',
+        code: DIAGNOSTIC_CODES.EXPORT_CANCELED,
+        message: 'Export canceled by user.',
+      });
       this.emit({
         status: 'canceled',
         phase: 'idle',
-        errorMessage: 'Export canceled by user.',
+        errorMessage: formatDiagnostic(diagnostic),
+        errorDiagnostic: diagnostic,
       });
     }
   }
@@ -227,6 +259,7 @@ export class ExportController {
     doc: SceneDocument,
     formatPreference: ExportFormatPreference = 'auto',
     previousScene?: SceneDocument,
+    assetRegistry?: LocalAssetRegistry,
   ): Promise<void> {
     if (this.state.status === 'running') return;
 
@@ -255,14 +288,22 @@ export class ExportController {
       downloadUrl: null,
       fileName: null,
       errorMessage: null,
+      errorDiagnostic: null,
     });
 
     if (!caps.hasWebCodecs) {
+      const diagnostic = createDiagnostic({
+        stage: 'EXPORT',
+        severity: 'error',
+        code: DIAGNOSTIC_CODES.EXPORT_WEBCODECS_UNAVAILABLE,
+        message:
+          'WebCodecs VideoEncoder is not available in this browser. Open 2D Forge in Chrome, Edge, or Safari 16.4+ to export MP4/WebM.',
+      });
       this.emit({
         status: 'error',
         phase: 'idle',
-        errorMessage:
-          'WebCodecs VideoEncoder is not available in this browser. Open 2D Forge in Chrome, Edge, or Safari 16.4+ to export MP4/WebM.',
+        errorMessage: formatDiagnostic(diagnostic),
+        errorDiagnostic: diagnostic,
       });
       return;
     }
@@ -272,7 +313,13 @@ export class ExportController {
 
     if (caps.hasOffscreenCanvas && typeof Worker !== 'undefined') {
       try {
-        await this.runInDedicatedWorker(jobId, doc, formatPreference, previousScene);
+        await this.runInDedicatedWorker(
+          jobId,
+          doc,
+          formatPreference,
+          previousScene,
+          assetRegistry,
+        );
         return;
       } catch (err) {
         if (this.abortController.signal.aborted) {
@@ -281,14 +328,30 @@ export class ExportController {
         // If Worker instantiation fails on an edge environment, fall back to main thread
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('WORKER_INIT_FAILED')) {
+          console.warn(
+            formatDiagnostic(
+              errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_WORKER_INIT_FAILED, err, {
+                severity: 'warning',
+                prefix: 'Export worker unavailable; switching to main-thread fallback',
+              }),
+            ),
+          );
           this.emit({ workerMode: 'main-fallback' });
-          await this.runMainThreadFallback(jobId, doc, formatPreference, previousScene);
+          await this.runMainThreadFallback(
+            jobId,
+            doc,
+            formatPreference,
+            previousScene,
+            assetRegistry,
+          );
           return;
         }
+        const diagnostic = errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_RUNTIME_FAILED, err);
         this.emit({
           status: 'error',
           phase: 'idle',
-          errorMessage: msg,
+          errorMessage: formatDiagnostic(diagnostic),
+          errorDiagnostic: diagnostic,
         });
         await this.releaseWakeLock();
         this.detachVisibilityHandler();
@@ -296,7 +359,13 @@ export class ExportController {
       }
     }
 
-    await this.runMainThreadFallback(jobId, doc, formatPreference, previousScene);
+    await this.runMainThreadFallback(
+      jobId,
+      doc,
+      formatPreference,
+      previousScene,
+      assetRegistry,
+    );
   }
 
   private async runInDedicatedWorker(
@@ -304,153 +373,175 @@ export class ExportController {
     doc: SceneDocument,
     formatPreference: ExportFormatPreference,
     previousScene?: SceneDocument,
+    assetRegistry?: LocalAssetRegistry,
   ): Promise<void> {
     if (!this.worker) {
       try {
         this.worker = new Worker(new URL('./exportWorker.ts', import.meta.url), {
           type: 'module',
         });
-      } catch {
-        throw new Error('WORKER_INIT_FAILED');
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(`WORKER_INIT_FAILED: ${reason}`);
       }
     }
 
     const worker = this.worker;
 
-    return new Promise<void>((resolve, reject) => {
-      let receivedFirstMessage = false;
-      const bootTimer = window.setTimeout(() => {
-        if (!receivedFirstMessage) {
+      const transferPayload = assetRegistry
+        ? await assetRegistry.prepareExportTransferPayload(doc)
+        : null;
+
+      return new Promise<void>((resolve, reject) => {
+        let receivedFirstMessage = false;
+        const bootTimer = window.setTimeout(() => {
+          if (!receivedFirstMessage) {
+            cleanup();
+            worker.terminate();
+            this.worker = null;
+            reject(new Error('WORKER_INIT_FAILED'));
+          }
+        }, 3500);
+
+        const cleanup = () => {
+          window.clearTimeout(bootTimer);
+          worker.removeEventListener('message', onMessage);
+          worker.removeEventListener('error', onError);
+          worker.removeEventListener('messageerror', onMessageError);
+        };
+
+        const onError = (ev: ErrorEvent) => {
+          cleanup();
+          worker.terminate();
+          this.worker = null;
+          reject(new Error(ev.message || 'WORKER_INIT_FAILED'));
+        };
+
+        const onMessageError = () => {
           cleanup();
           worker.terminate();
           this.worker = null;
           reject(new Error('WORKER_INIT_FAILED'));
-        }
-      }, 3500);
+        };
 
-      const cleanup = () => {
-        window.clearTimeout(bootTimer);
-        worker.removeEventListener('message', onMessage);
-        worker.removeEventListener('error', onError);
-        worker.removeEventListener('messageerror', onMessageError);
-      };
+        const onMessage = async (event: MessageEvent<WorkerOutMessage>) => {
+          const msg = event.data;
+          if (!msg || msg.jobId !== jobId) return;
+          receivedFirstMessage = true;
+          window.clearTimeout(bootTimer);
 
-      const onError = (ev: ErrorEvent) => {
-        cleanup();
-        worker.terminate();
-        this.worker = null;
-        reject(new Error(ev.message || 'WORKER_INIT_FAILED'));
-      };
-
-      const onMessageError = () => {
-        cleanup();
-        worker.terminate();
-        this.worker = null;
-        reject(new Error('WORKER_INIT_FAILED'));
-      };
-
-      const onMessage = async (event: MessageEvent<WorkerOutMessage>) => {
-        const msg = event.data;
-        if (!msg || msg.jobId !== jobId) return;
-        receivedFirstMessage = true;
-        window.clearTimeout(bootTimer);
-
-        if (msg.type === 'progress') {
-          this.emit({
-            phase: msg.phase,
-            frame: msg.frame,
-            totalFrames: msg.totalFrames,
-            percent: msg.percent,
-            codecLabel: msg.codecLabel,
-            container: msg.container,
-            storageMode: msg.storageMode,
-            ledgerMB: msg.ledgerMB,
-            elapsedMs: msg.elapsedMs,
-          });
-          return;
-        }
-
-        if (msg.type === 'error') {
-          cleanup();
-          await this.releaseWakeLock();
-          this.detachVisibilityHandler();
-          this.emit({
-            status: msg.canceled ? 'canceled' : 'error',
-            phase: 'idle',
-            errorMessage: msg.message,
-          });
-          resolve();
-          return;
-        }
-
-        if (msg.type === 'complete') {
-          cleanup();
-          try {
-            let blob: Blob;
-            if (msg.storageMode === 'opfs' && msg.opfsFileName) {
-              const root = await navigator.storage.getDirectory();
-              const handle = await root.getFileHandle(msg.opfsFileName);
-              const file = await handle.getFile();
-              // Read into a standalone Blob so we can remove temp OPFS entry cleanly
-              const bytes = await file.arrayBuffer();
-              blob = new Blob([bytes], { type: msg.mimeType });
-              try {
-                await root.removeEntry(msg.opfsFileName);
-              } catch {
-                // ignore temp cleanup error
-              }
-            } else if (msg.buffer) {
-              blob = new Blob([msg.buffer], { type: msg.mimeType });
-            } else {
-              throw new Error('Export worker completed with no media payload.');
-            }
-
-            const downloadUrl = URL.createObjectURL(blob);
-            const safeSlug = doc.id.replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
-            const fileName = `2d-forge-${safeSlug}-${doc.width}x${doc.height}.${msg.container}`;
-
+          if (msg.type === 'progress') {
             this.emit({
-              status: 'completed',
-              phase: 'done',
-              percent: 100,
-              container: msg.container,
+              phase: msg.phase,
+              frame: msg.frame,
+              totalFrames: msg.totalFrames,
+              percent: msg.percent,
               codecLabel: msg.codecLabel,
+              container: msg.container,
               storageMode: msg.storageMode,
+              ledgerMB: msg.ledgerMB,
               elapsedMs: msg.elapsedMs,
-              fileSizeBytes: blob.size,
-              downloadUrl,
-              fileName,
-              errorMessage: null,
             });
-          } catch (readErr) {
-            this.emit({
-              status: 'error',
-              phase: 'idle',
-              errorMessage:
-                readErr instanceof Error ? readErr.message : String(readErr),
-            });
-          } finally {
+            return;
+          }
+
+          if (msg.type === 'error') {
+            cleanup();
             await this.releaseWakeLock();
             this.detachVisibilityHandler();
+            this.emit({
+              status: msg.canceled ? 'canceled' : 'error',
+              phase: 'idle',
+              errorMessage: msg.message,
+              errorDiagnostic: msg.diagnostic,
+            });
             resolve();
+            return;
           }
+
+          if (msg.type === 'complete') {
+            cleanup();
+            try {
+              let blob: Blob;
+              if (msg.storageMode === 'opfs' && msg.opfsFileName) {
+                const root = await navigator.storage.getDirectory();
+                const handle = await root.getFileHandle(msg.opfsFileName);
+                const file = await handle.getFile();
+                // Read into a standalone Blob so we can remove temp OPFS entry cleanly
+                const bytes = await file.arrayBuffer();
+                blob = new Blob([bytes], { type: msg.mimeType });
+                try {
+                  await root.removeEntry(msg.opfsFileName);
+                } catch (cleanupErr) {
+                  console.warn(
+                    formatDiagnostic(
+                      errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_CLEANUP_FAILED, cleanupErr, {
+                        severity: 'warning',
+                        prefix: `Temp OPFS file cleanup failed for "${msg.opfsFileName}"`,
+                      }),
+                    ),
+                  );
+                }
+              } else if (msg.buffer) {
+                blob = new Blob([msg.buffer], { type: msg.mimeType });
+              } else {
+                throw new Error('Export worker completed with no media payload.');
+              }
+
+              const downloadUrl = URL.createObjectURL(blob);
+              const safeSlug = doc.id.replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
+              const fileName = `2d-forge-${safeSlug}-${doc.width}x${doc.height}.${msg.container}`;
+
+              this.emit({
+                status: 'completed',
+                phase: 'done',
+                percent: 100,
+                container: msg.container,
+                codecLabel: msg.codecLabel,
+                storageMode: msg.storageMode,
+                elapsedMs: msg.elapsedMs,
+                fileSizeBytes: blob.size,
+                downloadUrl,
+                fileName,
+                errorMessage: null,
+                errorDiagnostic: null,
+              });
+            } catch (readErr) {
+              const diagnostic = errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_READ_FAILED, readErr);
+              this.emit({
+                status: 'error',
+                phase: 'idle',
+                errorMessage: formatDiagnostic(diagnostic),
+                errorDiagnostic: diagnostic,
+              });
+            } finally {
+              await this.releaseWakeLock();
+              this.detachVisibilityHandler();
+              resolve();
+            }
+          }
+        };
+
+        worker.addEventListener('message', onMessage);
+        worker.addEventListener('error', onError);
+        worker.addEventListener('messageerror', onMessageError);
+
+        const startMsg: WorkerInMessage = {
+          type: 'start',
+          jobId,
+          doc,
+          previousScene,
+          formatPreference,
+          imageAssets: transferPayload?.imageAssets,
+          audioAssets: transferPayload?.audioAssets,
+        };
+        if (transferPayload && transferPayload.transferables.length > 0) {
+          worker.postMessage(startMsg, transferPayload.transferables);
+        } else {
+          worker.postMessage(startMsg);
         }
-      };
-
-      worker.addEventListener('message', onMessage);
-      worker.addEventListener('error', onError);
-      worker.addEventListener('messageerror', onMessageError);
-
-      const startMsg: WorkerInMessage = {
-        type: 'start',
-        jobId,
-        doc,
-        previousScene,
-        formatPreference,
-      };
-      worker.postMessage(startMsg);
-    });
-  }
+      });
+    }
 
   /**
    * Main-thread fallback when OffscreenCanvas Worker is unsupported.
@@ -460,6 +551,7 @@ export class ExportController {
     doc: SceneDocument,
     formatPreference: ExportFormatPreference,
     previousScene?: SceneDocument,
+    assetRegistry?: LocalAssetRegistry,
   ): Promise<void> {
     const startedAt = performance.now();
     const signal = this.abortController?.signal;
@@ -542,11 +634,14 @@ export class ExportController {
       const totalFrames = Math.max(1, Math.round(duration * doc.fps));
       const dt = 1 / doc.fps;
 
+      const renderAssets = assetRegistry?.getRenderAssets() ?? {};
+      const audioAssets = assetRegistry?.getAudioPcmMap();
+
       for (let i = 0; i < totalFrames; i++) {
         if (signal?.aborted) throw new Error('EXPORT_CANCELED');
         const t = i * dt;
         const frame = evalSceneAt(doc, t, previousScene);
-        drawEvaluatedFrame(ctx, frame, {}, EXPORT_RENDER_PROFILE);
+        drawEvaluatedFrame(ctx, frame, renderAssets, EXPORT_RENDER_PROFILE);
         await videoSource.add(t, dt, { keyFrame: i % (doc.fps * 2) === 0 });
 
         if (i % 4 === 0 || i === totalFrames - 1) {
@@ -572,7 +667,13 @@ export class ExportController {
         for (let cursor = 0; cursor < totalAudioFrames; cursor += chunkFrames) {
           if (signal?.aborted) throw new Error('EXPORT_CANCELED');
           const count = Math.min(chunkFrames, totalAudioFrames - cursor);
-          const chunk = synthesizeAudioChunk(doc, cursor, count, AUDIO_SAMPLE_RATE);
+          const chunk = synthesizeAudioChunk(
+            doc,
+            cursor,
+            count,
+            AUDIO_SAMPLE_RATE,
+            audioAssets,
+          );
           const sample = new AudioSample({
             data: chunk.planarData,
             format: 'f32-planar',
@@ -612,25 +713,38 @@ export class ExportController {
         downloadUrl,
         fileName: `2d-forge-${safeSlug}-${doc.width}x${doc.height}.${container}`,
         errorMessage: null,
+        errorDiagnostic: null,
       });
     } catch (err) {
       if (output && output.state === 'started') {
         try {
           await output.cancel();
-        } catch {
-          // ignore
+        } catch (cancelErr) {
+          console.warn(
+            formatDiagnostic(
+              errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_CANCEL_CLEANUP_FAILED, cancelErr, {
+                severity: 'warning',
+                prefix: 'Fallback muxer output.cancel() failed',
+              }),
+            ),
+          );
         }
       }
       const isCancel =
         signal?.aborted || (err instanceof Error && err.message === 'EXPORT_CANCELED');
+      const diagnostic = isCancel
+        ? createDiagnostic({
+            stage: 'EXPORT',
+            severity: 'warning',
+            code: DIAGNOSTIC_CODES.EXPORT_CANCELED,
+            message: 'Export canceled.',
+          })
+        : errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_RUNTIME_FAILED, err);
       this.emit({
         status: isCancel ? 'canceled' : 'error',
         phase: 'idle',
-        errorMessage: isCancel
-          ? 'Export canceled.'
-          : err instanceof Error
-            ? err.message
-            : String(err),
+        errorMessage: formatDiagnostic(diagnostic),
+        errorDiagnostic: diagnostic,
       });
     } finally {
       await this.releaseWakeLock();

@@ -1,33 +1,34 @@
-import { Download, Film, RefreshCw, X } from 'lucide-react';
+import { Download, Film, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
-import type { SceneDocument } from '../core/schema';
 import { getDocumentDuration } from '../core/evaluate';
+import type { SceneDocument } from '../core/schema';
 import {
   ExportController,
   createInitialExportState,
-  probeExportCapabilities,
   triggerDownload,
   type ExportStateSnapshot,
 } from '../export/exportController';
 import type { ExportFormatPreference } from '../export/exportWorker';
+import type { LocalAssetRegistry } from '../features/assets';
 
 export interface ExportPanelProps {
   doc: SceneDocument;
   previousScene?: SceneDocument;
+  assetRegistry?: LocalAssetRegistry;
 }
 
 const FORMAT_OPTIONS: readonly { value: ExportFormatPreference; label: string }[] = [
-  { value: 'auto', label: 'Auto' },
   { value: 'mp4', label: 'MP4' },
+  { value: 'auto', label: 'Auto' },
   { value: 'webm', label: 'WebM' },
 ];
 
-export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
+export function ExportPanel({ doc, previousScene, assetRegistry }: ExportPanelProps) {
   const controller = useMemo(() => new ExportController(), []);
-  const capabilities = useMemo(() => probeExportCapabilities(), []);
 
-  const [formatPref, setFormatPref] = useState<ExportFormatPreference>('auto');
+  const [formatPref, setFormatPref] = useState<ExportFormatPreference>('mp4');
+  const [showOptions, setShowOptions] = useState(false);
   const [state, setState] = useState<ExportStateSnapshot>(() =>
     createInitialExportState(),
   );
@@ -45,7 +46,7 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
   const totalFrames = Math.round(duration * doc.fps);
 
   const handleStart = () => {
-    void controller.startExport(doc, formatPref, previousScene);
+    void controller.startExport(doc, formatPref, previousScene, assetRegistry);
   };
 
   const handleCancel = () => {
@@ -58,99 +59,127 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
     }
   };
 
-  const storageLabel =
-    state.storageMode === 'opfs'
-      ? 'OPFS Stream'
-      : state.storageMode === 'buffer'
-        ? 'RAM Buffer'
-        : capabilities.hasOpfs
-          ? 'OPFS Ready'
-          : 'RAM Buffer';
-
-  const codecSummary =
-    state.status === 'idle'
-      ? formatPref === 'mp4'
-        ? 'MP4 · AVC + AAC (WebM fallback)'
-        : formatPref === 'webm'
-          ? 'WebM · VP9 + Opus'
-          : 'Auto · MP4 / WebM (Mediabunny)'
-      : state.codecLabel;
+  const exportButtonLabel =
+    formatPref === 'webm'
+      ? 'Export WebM'
+      : formatPref === 'auto'
+        ? 'Export Video'
+        : 'Export MP4';
 
   return (
     <section
       aria-label="Video Export"
-      className="flex flex-col gap-4 rounded-xl bg-zinc-900/75 border border-zinc-800 p-4"
+      className="flex flex-col gap-2.5 rounded-xl bg-zinc-900/75 border border-zinc-800 p-3"
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-base font-semibold text-zinc-100">
-            Offline Export
-          </h2>
-          <p className="text-xs text-zinc-400 mt-0.5">
-            {duration}s · {doc.width}×{doc.height} · {doc.fps} fps · 48kHz Stereo PCM
-          </p>
-        </div>
-
-        {/* Format Preference Segmented Control */}
-        <div
-          role="group"
-          aria-label="Export container preference"
-          className="flex items-center gap-0.5 rounded-lg bg-zinc-950 p-1 border border-zinc-800 shrink-0"
-        >
-          {FORMAT_OPTIONS.map((opt) => {
-            const active = formatPref === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                disabled={isRunning}
-                aria-pressed={active}
-                onClick={() => setFormatPref(opt.value)}
-                className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Codec & Storage Metadata Strip (clean unboxed typographic metadata) */}
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-400 border-t border-zinc-800/80 pt-3">
-        <span className="font-medium text-zinc-200">{codecSummary}</span>
-        <span aria-hidden="true" className="text-zinc-700">·</span>
-        <span className="text-zinc-300">{storageLabel}</span>
-        <span aria-hidden="true" className="text-zinc-700">·</span>
-        <span>{state.workerMode === 'worker' ? 'Dedicated Worker' : 'Main-Thread Fallback'}</span>
-        {state.wakeLockActive && (
-          <>
-            <span aria-hidden="true" className="text-zinc-700">·</span>
-            <span className="text-emerald-400">Wake Lock Active</span>
-          </>
+      {/* Compact Primary Action Row */}
+      <div className="flex items-center gap-2">
+        {!isRunning ? (
+          <button
+            type="button"
+            onClick={handleStart}
+            className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-amber-500 text-zinc-950 font-semibold text-sm hover:bg-amber-400 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+          >
+            {state.status === 'error' || state.status === 'canceled' ? (
+              <>
+                <RefreshCw className="w-4 h-4" />
+                <span>Retry {exportButtonLabel}</span>
+              </>
+            ) : (
+              <>
+                <Film className="w-4 h-4" />
+                <span>{exportButtonLabel}</span>
+              </>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-zinc-800 text-zinc-100 border border-zinc-700 font-medium text-sm hover:bg-zinc-700 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-amber-400"
+          >
+            <X className="w-4 h-4" />
+            <span>Cancel Export</span>
+          </button>
         )}
+
+        {state.status === 'completed' && state.downloadUrl && (
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-emerald-500 text-zinc-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-emerald-400"
+          >
+            <Download className="w-4 h-4" />
+            <span>Save {state.container?.toUpperCase() ?? 'Video'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={isRunning}
+          aria-expanded={showOptions}
+          aria-label="Export container options"
+          onClick={() => setShowOptions((prev) => !prev)}
+          className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border transition-colors cursor-pointer disabled:opacity-40 shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+            showOptions
+              ? 'bg-zinc-800 border-zinc-700 text-zinc-100'
+              : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-100'
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
       </div>
 
-      {/* Progress Bar & Status Details */}
+      {/* Tiny Collapsible Format Toggle */}
+      {showOptions && (
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
+          <span className="text-xs text-zinc-400 font-mono">
+            {duration.toFixed(1)}s · {doc.width}×{doc.height} · {doc.fps}fps
+          </span>
+          <div
+            role="group"
+            aria-label="Export container preference"
+            className="flex items-center gap-0.5 rounded-lg bg-zinc-950 p-0.5 border border-zinc-800 shrink-0"
+          >
+            {FORMAT_OPTIONS.map((opt) => {
+              const active = formatPref === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isRunning}
+                  aria-pressed={active}
+                  onClick={() => setFormatPref(opt.value)}
+                  className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                    active
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Progress Bar (Only Shown While Running or Completed) */}
       {(isRunning || state.status === 'completed') && (
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 pt-1">
           <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-            <span className="text-zinc-300">
+            <span className="text-zinc-300 truncate">
               {state.phase === 'init'
-                ? 'Initializing fonts & WebCodecs…'
+                ? 'Initializing encoder…'
                 : state.phase === 'encoding'
-                  ? `Rendering frame ${state.frame} / ${state.totalFrames || totalFrames}`
+                  ? `Frame ${state.frame} / ${state.totalFrames || totalFrames}`
                   : state.phase === 'audio'
-                    ? 'Encoding 48kHz stereo PCM…'
+                    ? 'Encoding 48kHz audio…'
                     : state.phase === 'finalizing'
                       ? 'Muxing container…'
                       : `Ready · ${(state.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB`}
             </span>
-            <span className="text-zinc-200 font-semibold">
-              {state.percent}% · {(state.elapsedMs / 1000).toFixed(1)}s
+            <span className="text-zinc-200 font-semibold shrink-0 ml-2">
+              {state.percent}%
             </span>
           </div>
           <div
@@ -167,11 +196,6 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
               style={{ width: `${state.percent}%` }}
             />
           </div>
-          {state.wasBackgrounded && isRunning && (
-            <p className="text-xs text-amber-400">
-              Tab was backgrounded during export; keep tab visible for fastest encoding.
-            </p>
-          )}
         </div>
       )}
 
@@ -184,49 +208,6 @@ export function ExportPanel({ doc, previousScene }: ExportPanelProps) {
           {state.errorMessage}
         </div>
       )}
-
-      {/* Action Buttons */}
-      <div className="flex flex-wrap items-center gap-2">
-        {!isRunning ? (
-          <button
-            type="button"
-            onClick={handleStart}
-            className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg bg-amber-500 text-zinc-950 font-semibold text-sm hover:bg-amber-400 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
-          >
-            {state.status === 'error' || state.status === 'canceled' ? (
-              <>
-                <RefreshCw className="w-4 h-4" />
-                <span>Retry 10s Export</span>
-              </>
-            ) : (
-              <>
-                <Film className="w-4 h-4" />
-                <span>Export {duration}s Test Video</span>
-              </>
-            )}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleCancel}
-            className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg bg-zinc-800 text-zinc-100 border border-zinc-700 font-medium text-sm hover:bg-zinc-700 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-amber-400"
-          >
-            <X className="w-4 h-4" />
-            <span>Cancel Export</span>
-          </button>
-        )}
-
-        {state.status === 'completed' && state.downloadUrl && (
-          <button
-            type="button"
-            onClick={handleDownload}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-lg bg-emerald-500 text-zinc-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-emerald-400"
-          >
-            <Download className="w-4 h-4" />
-            <span>Save {state.container?.toUpperCase()}</span>
-          </button>
-        )}
-      </div>
     </section>
   );
 }

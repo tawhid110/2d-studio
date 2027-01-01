@@ -26,16 +26,40 @@ import {
   type VideoCodec,
 } from 'mediabunny';
 
+import {
+  DIAGNOSTIC_CODES,
+  createDiagnostic,
+  errorToDiagnostic,
+  formatDiagnostic,
+  type ForgeDiagnostic,
+} from '../core/diagnostics';
 import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
 import { ensureStudioFontsLoaded } from '../core/fonts';
 import { EXPORT_RENDER_PROFILE } from '../core/governor';
 import { ResourceLedger, estimateCanvasBytes } from '../core/ledger';
-import { drawEvaluatedFrame } from '../core/render';
+import { drawEvaluatedFrame, type RenderAssets } from '../core/render';
 import type { SceneDocument } from '../core/schema';
-import { AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, synthesizeAudioChunk } from './synthAudio';
+import {
+  AUDIO_CHANNELS,
+  AUDIO_SAMPLE_RATE,
+  synthesizeAudioChunk,
+  type DecodedAudioPcm,
+} from './synthAudio';
 
 export type ExportFormatPreference = 'auto' | 'mp4' | 'webm';
 export type ExportStorageMode = 'opfs' | 'buffer';
+
+export interface WorkerImageAssetPayload {
+  id: string;
+  bitmap: ImageBitmap;
+}
+
+export interface WorkerAudioAssetPayload {
+  id: string;
+  sampleRate: number;
+  left: Float32Array;
+  right: Float32Array;
+}
 
 export interface ExportStartMessage {
   type: 'start';
@@ -43,6 +67,8 @@ export interface ExportStartMessage {
   doc: SceneDocument;
   previousScene?: SceneDocument;
   formatPreference: ExportFormatPreference;
+  imageAssets?: WorkerImageAssetPayload[];
+  audioAssets?: WorkerAudioAssetPayload[];
 }
 
 export interface ExportCancelMessage {
@@ -82,7 +108,10 @@ export interface ExportCompleteMessage {
 export interface ExportErrorMessage {
   type: 'error';
   jobId: string;
+  stage: 'EXPORT';
+  code: string;
   message: string;
+  diagnostic: ForgeDiagnostic;
   canceled?: boolean;
 }
 
@@ -203,8 +232,15 @@ async function createStorageTarget(
           abort() {
             try {
               accessHandle.close();
-            } catch {
-              // ignore
+            } catch (err) {
+              console.warn(
+                formatDiagnostic(
+                  errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_CLEANUP_FAILED, err, {
+                    severity: 'warning',
+                    prefix: 'OPFS SyncAccessHandle close on abort failed',
+                  }),
+                ),
+              );
             }
           },
         });
@@ -217,13 +253,27 @@ async function createStorageTarget(
           cleanupOnAbort: async () => {
             try {
               accessHandle.close();
-            } catch {
-              // ignore
+            } catch (err) {
+              console.warn(
+                formatDiagnostic(
+                  errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_CLEANUP_FAILED, err, {
+                    severity: 'warning',
+                    prefix: 'OPFS SyncAccessHandle close on cleanup failed',
+                  }),
+                ),
+              );
             }
             try {
               await root.removeEntry(fileName);
-            } catch {
-              // ignore
+            } catch (err) {
+              console.warn(
+                formatDiagnostic(
+                  errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_CLEANUP_FAILED, err, {
+                    severity: 'warning',
+                    prefix: `OPFS removeEntry("${fileName}") failed`,
+                  }),
+                ),
+              );
             }
           },
         };
@@ -261,19 +311,41 @@ async function createStorageTarget(
           cleanupOnAbort: async () => {
             try {
               await fsWritable.abort();
-            } catch {
-              // ignore
+            } catch (err) {
+              console.warn(
+                formatDiagnostic(
+                  errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_CLEANUP_FAILED, err, {
+                    severity: 'warning',
+                    prefix: 'OPFS FileSystemWritableFileStream abort failed',
+                  }),
+                ),
+              );
             }
             try {
               await root.removeEntry(fileName);
-            } catch {
-              // ignore
+            } catch (err) {
+              console.warn(
+                formatDiagnostic(
+                  errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_CLEANUP_FAILED, err, {
+                    severity: 'warning',
+                    prefix: `OPFS removeEntry("${fileName}") failed`,
+                  }),
+                ),
+              );
             }
           },
         };
       }
-    } catch {
-      // Gracefully fall back to BufferTarget below
+    } catch (err) {
+      // Gracefully fall back to BufferTarget below, surfacing why OPFS was bypassed
+      console.warn(
+        formatDiagnostic(
+          errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_OPFS_FALLBACK, err, {
+            severity: 'warning',
+            prefix: 'OPFS unavailable; falling back to RAM BufferTarget',
+          }),
+        ),
+      );
     }
   }
 
@@ -306,11 +378,42 @@ function postWorkerMessage(msg: WorkerOutMessage, transfer?: Transferable[]): vo
 }
 
 async function runExportJob(msg: ExportStartMessage): Promise<void> {
-  const { jobId, doc, previousScene, formatPreference } = msg;
+  const { jobId, doc, previousScene, formatPreference, imageAssets, audioAssets } = msg;
   const startedAt = performance.now();
   const ledger = new ResourceLedger(128);
   let targetSetup: TargetSetup | null = null;
   let output: Output | null = null;
+
+  const imageMap = new Map<string, ImageBitmap>();
+  if (imageAssets) {
+    for (const item of imageAssets) {
+      imageMap.set(item.id, item.bitmap);
+      ledger.registerImageBitmap(
+        `worker-img-${item.id}`,
+        item.bitmap,
+        item.bitmap.width,
+        item.bitmap.height,
+        `Export Image ${item.id}`,
+      );
+    }
+  }
+
+  const audioPcmMap = new Map<string, DecodedAudioPcm>();
+  if (audioAssets) {
+    for (const item of audioAssets) {
+      audioPcmMap.set(item.id, {
+        sampleRate: item.sampleRate,
+        left: item.left,
+        right: item.right,
+      });
+      ledger.register(
+        `worker-aud-${item.id}`,
+        'audio',
+        item.left.byteLength + item.right.byteLength,
+        `Export Audio ${item.id}`,
+      );
+    }
+  }
 
   const checkCanceled = () => {
     if (canceledJobs.has(jobId)) {
@@ -394,10 +497,11 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
       elapsedMs: Math.round(performance.now() - startedAt),
     });
 
+    const isOpfsMp4 = pipeline.container === 'mp4' && targetSetup.storageMode === 'opfs';
     const format =
       pipeline.container === 'mp4'
         ? new Mp4OutputFormat({
-            fastStart: targetSetup.storageMode === 'opfs' ? 'fragmented' : 'in-memory',
+            fastStart: isOpfsMp4 ? 'reserve' : 'in-memory',
           })
         : new WebMOutputFormat();
 
@@ -413,8 +517,10 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
       latencyMode: 'quality',
     });
 
+    const maxVideoPackets = Math.max(16, Math.ceil(totalFrames * 1.35) + 16);
     output.addVideoTrack(videoSource, {
       frameRate: doc.fps,
+      ...(isOpfsMp4 ? { maximumPacketCount: maxVideoPackets } : {}),
     });
 
     let audioSource: AudioSampleSource | null = null;
@@ -423,14 +529,21 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
         codec: pipeline.audioCodec,
         quality: new Quality('high'),
       });
-      output.addAudioTrack(audioSource);
+      const maxAudioPackets = Math.max(
+        32,
+        Math.ceil(((duration * AUDIO_SAMPLE_RATE) / 960) * 1.5) + 32,
+      );
+      output.addAudioTrack(
+        audioSource,
+        isOpfsMp4 ? { maximumPacketCount: maxAudioPackets } : undefined,
+      );
     }
 
     await output.start();
     checkCanceled();
 
     // 5. Render & encode video frames deterministically
-    const assets = {};
+    const assets: RenderAssets = { images: imageMap };
     // Track estimated encoder frame queue overhead (~3 frames buffered)
     ledger.register(
       'encoder-queue',
@@ -485,7 +598,13 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
       for (let cursor = 0; cursor < totalAudioFrames; cursor += chunkFrames) {
         checkCanceled();
         const count = Math.min(chunkFrames, totalAudioFrames - cursor);
-        const chunk = synthesizeAudioChunk(doc, cursor, count, AUDIO_SAMPLE_RATE);
+        const chunk = synthesizeAudioChunk(
+          doc,
+          cursor,
+          count,
+          AUDIO_SAMPLE_RATE,
+          audioPcmMap,
+        );
         const sample = new AudioSample({
           data: chunk.planarData,
           format: 'f32-planar',
@@ -582,22 +701,51 @@ async function runExportJob(msg: ExportStartMessage): Promise<void> {
     if (output && output.state === 'started') {
       try {
         await output.cancel();
-      } catch {
-        // ignore cancel cleanup failure
+      } catch (cancelErr) {
+        console.warn(
+          formatDiagnostic(
+            errorToDiagnostic('EXPORT', DIAGNOSTIC_CODES.EXPORT_CANCEL_CLEANUP_FAILED, cancelErr, {
+              severity: 'warning',
+              prefix: 'Muxer output.cancel() failed during abort cleanup',
+            }),
+          ),
+        );
       }
     }
     if (targetSetup) {
       await targetSetup.cleanupOnAbort();
     }
 
+    const rawMessage = isCancel
+      ? 'Export canceled.'
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    const code = isCancel
+      ? DIAGNOSTIC_CODES.EXPORT_CANCELED
+      : rawMessage.includes('OffscreenCanvas')
+        ? DIAGNOSTIC_CODES.EXPORT_OFFSCREEN_UNAVAILABLE
+        : rawMessage.includes('WebCodecs video encoder')
+          ? DIAGNOSTIC_CODES.EXPORT_NO_ENCODER
+          : rawMessage.includes('2D context')
+            ? DIAGNOSTIC_CODES.EXPORT_CANVAS_CONTEXT_FAILED
+            : rawMessage.includes('output buffer')
+              ? DIAGNOSTIC_CODES.EXPORT_EMPTY_PAYLOAD
+              : DIAGNOSTIC_CODES.EXPORT_RUNTIME_FAILED;
+    const diagnostic = createDiagnostic({
+      stage: 'EXPORT',
+      severity: isCancel ? 'warning' : 'error',
+      code,
+      message: rawMessage,
+    });
+
     postWorkerMessage({
       type: 'error',
       jobId,
-      message: isCancel
-        ? 'Export canceled.'
-        : err instanceof Error
-          ? err.message
-          : String(err),
+      stage: 'EXPORT',
+      code,
+      message: formatDiagnostic(diagnostic),
+      diagnostic,
       canceled: isCancel,
     });
   } finally {

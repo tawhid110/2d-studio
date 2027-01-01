@@ -13,6 +13,7 @@ import type {
   EvaluatedFxLayer,
   EvaluatedFrame,
   EvaluatedGaugeLayer,
+  EvaluatedImageLayer,
   EvaluatedLayer,
   EvaluatedMockupLayer,
   EvaluatedPlane25DLayer,
@@ -23,8 +24,10 @@ import type {
   EvaluatedSpeechBubbleLayer,
   EvaluatedTextLayer,
 } from './evaluate';
+import { inspectEvaluatedFrame } from './diagnostics';
 import { resolveCanvasFontString } from './fonts';
-import type { RenderProfile } from './governor';
+import { EXPORT_RENDER_PROFILE, type RenderProfile } from './governor';
+import { getNormalizedStageSafeZones } from './layout';
 import { applyEasing, clamp, hash01, lerp } from './math';
 import { projectConvexSolid, projectTiltedPlane, shadeHexColor } from './projector25d';
 import { solveStickRig } from './rig';
@@ -1506,10 +1509,93 @@ function drawFxLayer(ctx: AnyCanvas2DContext, layer: EvaluatedFxLayer, time: num
   ctx.restore();
 }
 
+function drawImageLayer(
+  ctx: AnyCanvas2DContext,
+  layer: EvaluatedImageLayer,
+  assets: RenderAssets,
+): void {
+  const halfW = layer.width * 0.5;
+  const halfH = layer.height * 0.5;
+  if (layer.width <= 0 || layer.height <= 0) return;
+
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+
+  const radius = Math.max(0, Math.min(layer.cornerRadius, halfW, halfH));
+  const bitmap = assets.images?.get(layer.assetId);
+
+  if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+    ctx.save();
+    if (radius > 0) {
+      drawRoundedRectPath(ctx, -halfW, -halfH, layer.width, layer.height, radius);
+      ctx.clip();
+    } else if (layer.fit === 'cover') {
+      ctx.beginPath();
+      ctx.rect(-halfW, -halfH, layer.width, layer.height);
+      ctx.clip();
+    }
+
+    if (layer.fit === 'fill') {
+      ctx.drawImage(bitmap, -halfW, -halfH, layer.width, layer.height);
+    } else {
+      const scaleX = layer.width / bitmap.width;
+      const scaleY = layer.height / bitmap.height;
+      const scale = layer.fit === 'cover' ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
+      const drawW = bitmap.width * scale;
+      const drawH = bitmap.height * scale;
+      ctx.drawImage(bitmap, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+    }
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  // Deterministic placeholder frame when assetId is not yet uploaded
+  const r = radius > 0 ? radius : Math.min(18, Math.min(halfW, halfH) * 0.25);
+  drawRoundedRectPath(ctx, -halfW, -halfH, layer.width, layer.height, r);
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.84)';
+  ctx.fill();
+  ctx.save();
+  ctx.setLineDash([12, 8]);
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.restore();
+
+  // Subtle corner crosslines
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(-halfW + 18, -halfH + 18);
+  ctx.lineTo(halfW - 18, halfH - 18);
+  ctx.moveTo(halfW - 18, -halfH + 18);
+  ctx.lineTo(-halfW + 18, halfH - 18);
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  const titleSize = Math.max(16, Math.min(28, Math.round(Math.min(layer.width, layer.height) * 0.11)));
+  ctx.font = resolveCanvasFontString('Space Grotesk', titleSize, 700);
+  ctx.fillStyle = '#FCD34D';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('MISSING IMAGE', 0, -titleSize * 0.65);
+
+  const subSize = Math.max(14, Math.min(22, Math.round(titleSize * 0.82)));
+  ctx.font = resolveCanvasFontString('Inter', subSize, 600);
+  ctx.fillStyle = '#E4E4E7';
+  ctx.fillText(`asset: ${layer.assetId}`, 0, titleSize * 0.72);
+  ctx.restore();
+}
+
 function drawContainerLayer(
   ctx: AnyCanvas2DContext,
   layer: EvaluatedContainerLayer,
   frame: EvaluatedFrame,
+  assets: RenderAssets,
   profile: RenderProfile,
 ): void {
   ctx.save();
@@ -1521,7 +1607,7 @@ function drawContainerLayer(
       typeof layer.clip === 'object' ? layer.clip.radius ?? 0 : 0);
     ctx.clip();
   }
-  for (const child of layer.children) drawLayer(ctx, child, frame, profile);
+  for (const child of layer.children) drawLayer(ctx, child, frame, assets, profile);
   ctx.restore();
 }
 
@@ -1529,6 +1615,7 @@ function drawLayer(
   ctx: AnyCanvas2DContext,
   layer: EvaluatedLayer,
   frame: EvaluatedFrame,
+  assets: RenderAssets,
   profile: RenderProfile,
 ): void {
   ctx.save();
@@ -1547,7 +1634,7 @@ function drawLayer(
   switch (layer.type) {
     case 'group':
     case 'stack':
-      drawContainerLayer(ctx, layer, frame, profile);
+      drawContainerLayer(ctx, layer, frame, assets, profile);
       break;
     case 'background':
       drawBackgroundLayer(ctx, layer, frame.width, frame.height, profile);
@@ -1591,6 +1678,9 @@ function drawLayer(
     case 'gauge':
       drawGaugeLayer(ctx, layer);
       break;
+    case 'image':
+      drawImageLayer(ctx, layer, assets);
+      break;
   }
   ctx.setLineDash([]);
   ctx.restore();
@@ -1604,6 +1694,7 @@ function drawLayer(
 function drawSingleFrame(
   ctx: AnyCanvas2DContext,
   frame: EvaluatedFrame,
+  assets: RenderAssets,
   profile: RenderProfile,
   clear = true,
 ): void {
@@ -1649,10 +1740,10 @@ function drawSingleFrame(
       const parallaxZoom = Math.max(1.02, 1 + (frame.camera.zoom - 1) * amount);
       ctx.scale(parallaxZoom, parallaxZoom);
       ctx.translate(-cx - frame.camera.x * amount, -cy - frame.camera.y * amount);
-      drawLayer(ctx, background, frame, profile);
+      drawLayer(ctx, background, frame, assets, profile);
       ctx.restore();
     } else {
-      drawLayer(ctx, background, frame, profile);
+      drawLayer(ctx, background, frame, assets, profile);
     }
   }
 
@@ -1666,12 +1757,12 @@ function drawSingleFrame(
   ctx.translate(-cx - frame.camera.x, -cy - frame.camera.y);
 
   for (let i = 0; i < worldLayers.length; i++) {
-    drawLayer(ctx, worldLayers[i], frame, profile);
+    drawLayer(ctx, worldLayers[i], frame, assets, profile);
   }
 
   ctx.restore();
   for (let i = 0; i < pinnedLayers.length; i++) {
-    drawLayer(ctx, pinnedLayers[i], frame, profile);
+    drawLayer(ctx, pinnedLayers[i], frame, assets, profile);
   }
   ctx.restore();
 }
@@ -1679,20 +1770,20 @@ function drawSingleFrame(
 export function drawEvaluatedFrame(
   ctx: AnyCanvas2DContext,
   frame: EvaluatedFrame,
-  _assets: RenderAssets,
+  assets: RenderAssets,
   profile: RenderProfile,
 ): void {
   const transition = frame.transition;
   if (!transition) {
-    drawSingleFrame(ctx, frame, profile);
+    drawSingleFrame(ctx, frame, assets, profile);
     return;
   }
   if (transition.type === 'cut') {
-    drawSingleFrame(ctx, transition.progress < 1 ? transition.outgoing : frame, profile);
+    drawSingleFrame(ctx, transition.progress < 1 ? transition.outgoing : frame, assets, profile);
     return;
   }
 
-  drawSingleFrame(ctx, transition.outgoing, profile);
+  drawSingleFrame(ctx, transition.outgoing, assets, profile);
   ctx.save();
   const { progress } = transition;
   if (transition.type === 'fade' || transition.type === 'zoom_punch') {
@@ -1718,6 +1809,145 @@ export function drawEvaluatedFrame(
       },
     };
   }
-  drawSingleFrame(ctx, incoming, profile, false);
+  drawSingleFrame(ctx, incoming, assets, profile, false);
+  ctx.restore();
+}
+
+/**
+ * Preview-only fault-finding overlay:
+ * - Draws dashed header/caption safe-zone guides.
+ * - Draws crisp thin bounding boxes, center crosshairs, and `id (type)` labels for active layers.
+ * Strictly no-ops when called with EXPORT_RENDER_PROFILE (and never invoked by drawEvaluatedFrame).
+ */
+export function drawDebugOverlay(
+  ctx: AnyCanvas2DContext,
+  frame: EvaluatedFrame,
+  profile?: RenderProfile,
+): void {
+  if (profile === EXPORT_RENDER_PROFILE) return;
+  const targetWidth = ctx.canvas.width;
+  const targetHeight = ctx.canvas.height;
+  if (targetWidth <= 0 || targetHeight <= 0 || frame.width <= 0 || frame.height <= 0) return;
+
+  const inspection = inspectEvaluatedFrame(frame);
+  const safeZones = getNormalizedStageSafeZones(frame.width > frame.height ? '16:9' : '9:16');
+  const minDim = Math.min(frame.width, frame.height);
+  const strokeWidth = Math.max(2, minDim * 0.0022);
+  const dashLen = Math.max(10, minDim * 0.013);
+  const fontSize = Math.max(20, Math.round(minDim * 0.022));
+  const crosshairArm = Math.max(10, minDim * 0.012);
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.scale(targetWidth / frame.width, targetHeight / frame.height);
+  ctx.shadowColor = 'rgba(0,0,0,0)';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.globalAlpha = 1;
+
+  // 1. Dashed header & caption safe-zone lines
+  const headerRect = {
+    x: safeZones.topHeader.x * frame.width,
+    y: safeZones.topHeader.y * frame.height,
+    w: safeZones.topHeader.width * frame.width,
+    h: safeZones.topHeader.height * frame.height,
+  };
+  const captionRect = {
+    x: safeZones.bottomCaption.x * frame.width,
+    y: safeZones.bottomCaption.y * frame.height,
+    w: safeZones.bottomCaption.width * frame.width,
+    h: safeZones.bottomCaption.height * frame.height,
+  };
+
+  ctx.save();
+  ctx.setLineDash([dashLen, dashLen * 0.7]);
+  ctx.lineWidth = strokeWidth;
+
+  // Header safe zone box + full-width bottom boundary line
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
+  ctx.strokeRect(headerRect.x, headerRect.y, headerRect.w, headerRect.h);
+  ctx.beginPath();
+  ctx.moveTo(0, headerRect.y + headerRect.h);
+  ctx.lineTo(frame.width, headerRect.y + headerRect.h);
+  ctx.stroke();
+
+  // Caption safe zone box + full-width top boundary line
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+  ctx.strokeRect(captionRect.x, captionRect.y, captionRect.w, captionRect.h);
+  ctx.beginPath();
+  ctx.moveTo(0, captionRect.y);
+  ctx.lineTo(frame.width, captionRect.y);
+  ctx.stroke();
+  ctx.restore();
+
+  // Safe-zone corner tags
+  ctx.font = resolveCanvasFontString('Inter', Math.max(12, Math.round(fontSize * 0.85)), 600);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const drawZoneBadge = (label: string, x: number, y: number, fg: string) => {
+    const padX = 6;
+    const padY = 3;
+    const w = ctx.measureText(label).width + padX * 2;
+    const h = fontSize * 0.85 + padY * 2;
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.82)';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = fg;
+    ctx.fillText(label, x + padX, y + padY);
+  };
+  drawZoneBadge('HEADER SAFE', Math.max(8, headerRect.x + 6), Math.max(8, headerRect.y + 6), '#38BDF8');
+  drawZoneBadge('CAPTION SAFE', 12, Math.max(8, captionRect.y + 6), '#FBBF24');
+
+  // 2. Per-layer bounding boxes, center crosshairs, and `id (type)` labels
+  ctx.font = resolveCanvasFontString('Inter', fontSize, 600);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  for (const layer of inspection.layers) {
+    if (layer.type === 'background' || !layer.pixelBounds || !layer.centerPx) continue;
+    if (layer.opacity <= 0.001) continue;
+
+    const { x, y, width, height } = layer.pixelBounds;
+    const color =
+      layer.offscreen && !layer.clipped
+        ? '#FB7185'
+        : layer.type === 'group' || layer.type === 'stack'
+          ? '#22D3EE'
+          : '#34D399';
+
+    // Crisp thin bounding box
+    ctx.strokeStyle = color;
+    ctx.lineWidth = strokeWidth;
+    ctx.setLineDash(layer.type === 'group' || layer.type === 'stack' ? [dashLen * 0.6, dashLen * 0.4] : []);
+    ctx.strokeRect(x, y, width, height);
+
+    // Center crosshair
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(layer.centerPx.x - crosshairArm, layer.centerPx.y);
+    ctx.lineTo(layer.centerPx.x + crosshairArm, layer.centerPx.y);
+    ctx.moveTo(layer.centerPx.x, layer.centerPx.y - crosshairArm);
+    ctx.lineTo(layer.centerPx.x, layer.centerPx.y + crosshairArm);
+    ctx.stroke();
+
+    // High-contrast label clamped inside stage so offscreen layers remain legible
+    const label = `${layer.id} (${layer.type})${layer.offscreen && !layer.clipped ? ' [OFF]' : ''}`;
+    const padX = 6;
+    const padY = 3;
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + padX * 2;
+    const boxH = fontSize + padY * 2;
+    const labelX = clamp(x, 4, Math.max(4, frame.width - boxW - 4));
+    const labelY = clamp(y - boxH - 2 >= 4 ? y - boxH - 2 : y + 4, 4, Math.max(4, frame.height - boxH - 4));
+
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.86)';
+    ctx.fillRect(labelX, labelY, boxW, boxH);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, strokeWidth * 0.7);
+    ctx.strokeRect(labelX, labelY, boxW, boxH);
+    ctx.fillStyle = color;
+    ctx.fillText(label, labelX + padX, labelY + padY);
+  }
+
   ctx.restore();
 }

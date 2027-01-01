@@ -199,6 +199,42 @@ describe('sequencing and group/stack layout', () => {
     }
   });
 
+  it('centers column stack children horizontally using stack width (not height) on portrait stages', () => {
+    const a = { ...shape('col-a'), width: 0.25, height: 0.08, layout: { basis: 0.12, minWidth: 0.25 } };
+    const b = { ...shape('col-b'), width: 0.35, height: 0.08, layout: { basis: 0.12, minWidth: 0.35 } };
+    const columnStack: LayerSpec = {
+      id: 'centered-col',
+      type: 'stack',
+      x: 0.5,
+      y: 0.5,
+      width: 0.7,
+      height: 0.5,
+      direction: 'column',
+      gap: 0.03,
+      padding: 0.02,
+      align: 'center',
+      justify: 'center',
+      startTime: 0,
+      endTime: 3,
+      children: [a, b],
+    };
+    // Portrait stage 1080x1920: width != height, so subtracting height/2 previously broke x centering
+    const frame = evalSceneAt(fixture([{ id: 'col-center-scene', duration: 3, layers: [columnStack] }]), 1);
+    const evaluated = frame.layers[0];
+    expect(evaluated.type).toBe('stack');
+    if (evaluated.type === 'stack') {
+      expect(evaluated.children).toHaveLength(2);
+      for (const child of evaluated.children) {
+        // Local x inside a centered column stack must be 0
+        expect(child.transform.x).toBeCloseTo(0, 3);
+        // Normalized bounds center X must equal stack.x (0.5)
+        const centerX = (child.bounds?.x ?? 0) + (child.bounds?.width ?? 0) / 2;
+        expect(centerX).toBeCloseTo(0.5, 2);
+      }
+      expect(evaluated.children[1].transform.y).toBeGreaterThan(evaluated.children[0].transform.y);
+    }
+  });
+
   it('validates duration, nesting, clip dimensions, and active face limits', () => {
     const scenes: SceneSegment[] = [
       { id: 'a', duration: 3, layers: [shape('a')] },

@@ -58,7 +58,7 @@ export function computeStackSlots(
       }
       const x = horizontal
         ? mainCursor + main / 2 - width / 2
-        : crossCursor + cross / 2 - height / 2;
+        : crossCursor + cross / 2 - width / 2;
       const y = horizontal
         ? crossCursor + cross / 2 - height / 2
         : mainCursor + main / 2 - height / 2;
@@ -92,7 +92,7 @@ export function computeStackSlots(
     else if (stack.align === 'end') crossOffset += crossSize - cross;
     const x = horizontal
       ? cursor + main / 2 - width / 2
-      : crossOffset + cross / 2 - height / 2;
+      : crossOffset + cross / 2 - width / 2;
     const y = horizontal
       ? crossOffset + cross / 2 - height / 2
       : cursor + main / 2 - height / 2;

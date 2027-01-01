@@ -5,36 +5,41 @@
  */
 
 import { applyEasing, clamp, evalAnimatable, hash01, lerp, springAt } from './math';
-import type {
-  BackgroundLayerSpec,
-  AnimatableNumber,
-  CalloutLayerSpec,
-  CodeBlockLayerSpec,
-  CounterLayerSpec,
-  ConvexSolidKind,
-  FxLayerSpec,
-  GaugeLayerSpec,
-  GroupLayerSpec,
-  LayerSpec,
-  LayerStyleProps,
-  MockupLayerSpec,
-  Plane25DLayerSpec,
-  RigLayerSpec,
-  RigPropSpec,
-  SceneDocument,
-  SceneSegment,
-  SpeechBubbleLayerSpec,
-  ShapeLayerSpec,
-  StackLayerSpec,
-  Solid25DLayerSpec,
-  SplitCompareBarSpec,
-  SplitCompareLayerSpec,
-  StudioFontFamily,
-  TransitionType,
-  TextAlignMode,
-  TextDirection,
-  TextLayerSpec,
-  ThemeId,
+import {
+  SCENE_SCHEMA_VERSION,
+  hasV2DocumentFeatures,
+  migrateSceneDocument,
+  type BackgroundLayerSpec,
+  type AnimatableNumber,
+  type CalloutLayerSpec,
+  type CodeBlockLayerSpec,
+  type CounterLayerSpec,
+  type ConvexSolidKind,
+  type FxLayerSpec,
+  type GaugeLayerSpec,
+  type GroupLayerSpec,
+  type ImageFitMode,
+  type ImageLayerSpec,
+  type LayerSpec,
+  type LayerStyleProps,
+  type MockupLayerSpec,
+  type Plane25DLayerSpec,
+  type RigLayerSpec,
+  type RigPropSpec,
+  type SceneDocument,
+  type SceneSegment,
+  type SpeechBubbleLayerSpec,
+  type ShapeLayerSpec,
+  type StackLayerSpec,
+  type Solid25DLayerSpec,
+  type SplitCompareBarSpec,
+  type SplitCompareLayerSpec,
+  type StudioFontFamily,
+  type TransitionType,
+  type TextAlignMode,
+  type TextDirection,
+  type TextLayerSpec,
+  type ThemeId,
 } from './schema';
 import type { RigJointAngles } from './rig';
 import { computeStackSlots } from './layoutEngine';
@@ -365,6 +370,19 @@ export interface EvaluatedBounds {
   height: number;
 }
 
+export interface EvaluatedImageLayer {
+  id: string;
+  type: 'image';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  assetId: string;
+  width: number;
+  height: number;
+  fit: ImageFitMode;
+  cornerRadius: number;
+}
+
 type EvaluatedLayerNode =
   | EvaluatedContainerLayer
   | EvaluatedBackgroundLayer
@@ -380,7 +398,8 @@ type EvaluatedLayerNode =
   | EvaluatedMockupLayer
   | EvaluatedCodeBlockLayer
   | EvaluatedSpeechBubbleLayer
-  | EvaluatedGaugeLayer;
+  | EvaluatedGaugeLayer
+  | EvaluatedImageLayer;
 
 export type EvaluatedLayer = EvaluatedLayerNode & EvaluatedLayerStyle & { bounds?: EvaluatedBounds };
 
@@ -495,6 +514,7 @@ function normalizeGroupedChild(
     case 'code_block':
     case 'speech_bubble':
     case 'gauge':
+    case 'image':
       return { ...layer, transform };
     case 'counter':
       return { ...layer, transform };
@@ -583,6 +603,7 @@ function evaluateLayerInternal(
           },
         } as LayerSpec;
       }
+      if (child.visible === false) return null;
       const childStart = child.startTime ?? 0;
       const childEnd = child.endTime ?? Number.POSITIVE_INFINITY;
       if (childLocalT < childStart || childLocalT > childEnd) return null;
@@ -965,6 +986,21 @@ function evaluateLayerInternal(
         thresholds: gauge.thresholds ? gauge.thresholds.map((threshold) => ({ ...threshold })) : [],
       };
     }
+    case 'image': {
+      const img = layer as ImageLayerSpec;
+      return {
+        id: img.id,
+        type: 'image',
+        zIndex,
+        screenSpace: img.screenSpace ?? false,
+        transform,
+        assetId: img.assetId,
+        width: img.width * stageWidth,
+        height: img.height * stageHeight,
+        fit: img.fit ?? 'contain',
+        cornerRadius: (img.cornerRadius ?? 0) * Math.min(stageWidth, stageHeight),
+      };
+    }
     default:
       throw new Error('Unsupported layer type');
   }
@@ -1115,7 +1151,7 @@ function localHull(layer: EvaluatedLayer, stageWidth: number, stageHeight: numbe
     width = layer.radius * 2;
     height = layer.radius * 2;
   } else if (layer.type === 'mockup' || layer.type === 'code_block' ||
-      layer.type === 'speech_bubble' || layer.type === 'gauge') {
+      layer.type === 'speech_bubble' || layer.type === 'gauge' || layer.type === 'image') {
     width = layer.width;
     height = layer.height;
   }
@@ -1196,7 +1232,7 @@ function evalSingleSceneAt(
   const sourceLayers = doc.layers ?? [];
   for (let i = 0; i < sourceLayers.length; i++) {
     const layer = sourceLayers[i];
-    if (time < (layer.startTime ?? 0) || time > (layer.endTime ?? duration) ||
+    if (layer.visible === false || time < (layer.startTime ?? 0) || time > (layer.endTime ?? duration) ||
         (doc.hideCaptionBar && layer.role === 'footer')) {
       continue;
     }
@@ -1211,7 +1247,7 @@ function evalSingleSceneAt(
   activeLayers.forEach((layer) => addWorldBounds(layer, doc.width, doc.height));
 
   const frame: EvaluatedFrame = {
-    schemaVersion: doc.schemaVersion,
+    schemaVersion: hasV2DocumentFeatures(doc) ? SCENE_SCHEMA_VERSION : 1,
     sceneId: doc.id,
     width: doc.width,
     height: doc.height,
@@ -1292,11 +1328,13 @@ export function getDocumentDuration(doc: SceneDocument): number {
 }
 
 export function evalSceneAt(
-  doc: SceneDocument,
+  rawDoc: SceneDocument,
   rawTime: number,
   previousScene?: SceneDocument,
 ): EvaluatedFrame {
-  if (!doc.scenes?.length) return evalSingleSceneAt(doc, rawTime, previousScene);
+  const doc = migrateSceneDocument(rawDoc) as SceneDocument;
+  const migratedPrev = previousScene ? (migrateSceneDocument(previousScene) as SceneDocument) : undefined;
+  if (!doc.scenes?.length) return evalSingleSceneAt(doc, rawTime, migratedPrev);
 
   const totalDuration = getDocumentDuration(doc);
   const time = clamp(Number.isFinite(rawTime) ? rawTime : 0, 0, totalDuration);

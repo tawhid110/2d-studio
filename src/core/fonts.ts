@@ -138,7 +138,8 @@ function resolveFontUrl(rawUrl: string): string {
         return new URL(rawUrl.slice(2), `${origin}/`).href;
       }
       return new URL(rawUrl, baseHref).href;
-    } catch {
+    } catch (err) {
+      void err;
       return rawUrl;
     }
   }
@@ -193,8 +194,8 @@ export function ensureStudioFontsLoaded(
           fontSet.load('700 24px "Noto Sans Bengali"', 'তরঙ্গ'),
         ]);
       }
-    } catch {
-      // Individual fontSet.load errors are already captured above
+    } catch (err) {
+      failed.push(`fontSet.load (${err instanceof Error ? err.message : String(err)})`);
     }
 
     return { loaded, failed };

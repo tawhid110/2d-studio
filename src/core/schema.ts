@@ -6,7 +6,282 @@
 import { evalAnimatable } from './math';
 import { projectConvexSolid } from './projector25d';
 
-export const SCENE_SCHEMA_VERSION = 1 as const;
+export const SCENE_SCHEMA_VERSION = 2 as const;
+export type SupportedSchemaVersion = 1 | typeof SCENE_SCHEMA_VERSION;
+
+export type SpatialUnit =
+  | 'px'
+  | '0..1'
+  | 'px (top-level) | 0..1 (in group/stack)'
+  | 'rad'
+  | 'deg'
+  | 'sec'
+  | 'multiplier'
+  | 'viewBox';
+
+export interface LayerUnitSpec {
+  positionUnit: SpatialUnit;
+  sizeUnit: SpatialUnit;
+  fields: Readonly<Record<string, SpatialUnit>>;
+  notes?: string;
+}
+
+/**
+ * Single source of truth for spatial units in SceneDocument IR v1 (`evaluate.ts` ground truth).
+ *
+ * KEY RULE:
+ * - Top-level `LayerBase.transform.x/y` are evaluated in RAW PIXELS (`0..width`, `0..height`).
+ * - Inside `group` / `stack` containers, `normalizeGroupedChild()` multiplies child spatial
+ *   fields (`transform.x/y`, legacy `width`/`height`/`radius`/`x2`/`y2`/`maxWidth`/`size`,
+ *   `callout` coords, `fx` coords/radius) by stage dimensions, so children inside containers
+ *   use NORMALIZED `0..1` fractions relative to the container/slot.
+ * - Newer primitives (`mockup`, `code_block`, `speech_bubble`, `gauge`) ALWAYS use NORMALIZED
+ *   `0..1` `width`/`height` (scaled inside `evaluateLayerInternal`), while their top-level
+ *   `transform.x/y` are RAW PIXELS (`px`).
+ * - `group` and `stack` own `x`/`y`/`width`/`height`/`gap`/`padding` are ALWAYS NORMALIZED `0..1`.
+ * - `transform.rotation` is in RADIANS (`rad`), whereas `group.rotation` and `camera.tiltDeg`
+ *   are in DEGREES (`deg`).
+ * - `LayerStyleProps` (`shadow.blur/offsetX/offsetY`, `strokeDash`) are ALWAYS NORMALIZED `0..1`
+ *   (scaled by `min(width, height)`).
+ */
+export const UNIT_CONTRACT = {
+  schemaVersion: SCENE_SCHEMA_VERSION,
+  document: {
+    width: 'px',
+    height: 'px',
+    duration: 'sec',
+    'camera.x': 'px',
+    'camera.y': 'px',
+    'camera.zoom': 'multiplier',
+    'camera.rotation': 'rad',
+    'camera.tiltDeg': 'deg',
+    'camera.shake.amp': 'px',
+  },
+  layerBase: {
+    startTime: 'sec',
+    endTime: 'sec',
+    'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+    'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+    'transform.scaleX': 'multiplier',
+    'transform.scaleY': 'multiplier',
+    'transform.rotation': 'rad',
+    'transform.opacity': '0..1',
+    'shadow.blur': '0..1',
+    'shadow.offsetX': '0..1',
+    'shadow.offsetY': '0..1',
+    strokeDash: '0..1',
+    'layout.grow': 'multiplier',
+    'layout.basis': '0..1',
+    'layout.minWidth': 'px (main-axis) | 0..1 (cross-axis)',
+    'layout.minHeight': 'px (main-axis) | 0..1 (cross-axis)',
+  },
+  layers: {
+    group: {
+      positionUnit: '0..1',
+      sizeUnit: '0..1',
+      fields: { x: '0..1', y: '0..1', width: '0..1', height: '0..1', scale: 'multiplier', rotation: 'deg', timeOffset: 'sec', 'clip.radius': 'px' },
+      notes: 'Children are normalized by normalizeGroupedChild (child spatial coords become 0..1).',
+    },
+    stack: {
+      positionUnit: '0..1',
+      sizeUnit: '0..1',
+      fields: { x: '0..1', y: '0..1', width: '0..1', height: '0..1', gap: '0..1', padding: '0..1', 'clip.radius': 'px' },
+      notes: 'Children are positioned into computed slots; child transform.x/y act as 0..1 slot offsets.',
+    },
+    background: {
+      positionUnit: 'px',
+      sizeUnit: 'px',
+      fields: { angleDeg: 'deg', parallax: '0..1', 'grid.spacing': 'px', 'grid.lineWidth': 'px', 'grid.dotRadius': 'px', 'grid.scrollSpeedY': 'px' },
+      notes: 'Always covers full stage; unsupported inside group/stack.',
+    },
+    shape: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px (top-level) | 0..1 (in group/stack)',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: 'px (top-level) | 0..1 (in group/stack)',
+        height: 'px (top-level) | 0..1 (in group/stack)',
+        radius: 'px (top-level) | 0..1 (in group/stack)',
+        x2: 'px (top-level) | 0..1 (in group/stack)',
+        y2: 'px (top-level) | 0..1 (in group/stack)',
+        cornerRadius: 'px',
+        lineWidth: 'px',
+        dash: 'px',
+        dashSpeed: 'px',
+        startAngle: 'rad',
+        endAngle: 'rad',
+        drawProgress: '0..1',
+        'wave.length': 'px (top-level) | 0..1 (in group/stack)',
+        'wave.amplitude': 'px (top-level) | 0..1 (in group/stack)',
+        'orbit.rx': 'px (top-level) | 0..1 (in group/stack)',
+        'orbit.ry': 'px (top-level) | 0..1 (in group/stack)',
+        'orbit.dotRadius': 'px (top-level) | 0..1 (in group/stack)',
+        'signalPulses.radius': 'px',
+        'path.viewBox': 'viewBox',
+      },
+    },
+    text: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px (top-level) | 0..1 (in group/stack)',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        fontSize: 'px',
+        maxWidth: 'px (top-level) | 0..1 (in group/stack)',
+        lineHeight: 'multiplier',
+        backdropPadding: 'px',
+        backdropRadius: 'px',
+      },
+    },
+    plane25d: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px (top-level) | 0..1 (in group/stack)',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: 'px (top-level) | 0..1 (in group/stack)',
+        height: 'px (top-level) | 0..1 (in group/stack)',
+        tiltX: 'rad',
+        tiltY: 'rad',
+        yawZ: 'rad',
+        focalLength: 'px',
+      },
+    },
+    solid25d: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px (top-level) | 0..1 (in group/stack)',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        size: 'px (top-level) | 0..1 (in group/stack)',
+        heightRatio: 'multiplier',
+        rotX: 'rad',
+        rotY: 'rad',
+        rotZ: 'rad',
+        focalLength: 'px',
+      },
+    },
+    rig: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'multiplier',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        scale: 'multiplier',
+        lineWidth: 'px',
+        'pose.*': 'rad',
+        'pose.squashY': 'multiplier',
+      },
+    },
+    splitCompare: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px (top-level) | 0..1 (in group/stack)',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: 'px (top-level) | 0..1 (in group/stack)',
+        height: 'px (top-level) | 0..1 (in group/stack)',
+        splitRatio: '0..1',
+        revealProgress: '0..1',
+      },
+    },
+    counter: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        fontSize: 'px',
+        startSec: 'sec',
+        durationSec: 'sec',
+      },
+    },
+    callout: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px',
+      fields: {
+        targetX: 'px (top-level) | 0..1 (in group/stack)',
+        targetY: 'px (top-level) | 0..1 (in group/stack)',
+        labelX: 'px (top-level) | 0..1 (in group/stack)',
+        labelY: 'px (top-level) | 0..1 (in group/stack)',
+        drawProgress: '0..1',
+      },
+      notes: 'Renderer uses targetX/Y and labelX/Y directly and ignores transform.x/y.',
+    },
+    fx: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: 'px (top-level) | 0..1 (in group/stack)',
+      fields: {
+        x: 'px (top-level) | 0..1 (in group/stack)',
+        y: 'px (top-level) | 0..1 (in group/stack)',
+        radius: 'px (top-level) | 0..1 (in group/stack)',
+        startSec: 'sec',
+        durationSec: 'sec',
+      },
+      notes: 'Renderer translates by fx.x/fx.y directly and ignores transform.x/y.',
+    },
+    mockup: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: '0..1',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: '0..1',
+        height: '0..1',
+        cornerRadius: '0..1',
+      },
+      notes: 'MIXED UNITS at top level: transform.x/y are px, width/height/cornerRadius are 0..1.',
+    },
+    code_block: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: '0..1',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: '0..1',
+        height: '0..1',
+        revealProgress: '0..1',
+      },
+      notes: 'MIXED UNITS at top level: transform.x/y are px, width/height are 0..1.',
+    },
+    speech_bubble: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: '0..1',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: '0..1',
+        height: '0..1',
+        revealProgress: '0..1',
+      },
+      notes: 'MIXED UNITS at top level: transform.x/y are px, width/height are 0..1.',
+    },
+    gauge: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: '0..1',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: '0..1',
+        height: '0..1',
+      },
+      notes: 'MIXED UNITS at top level: transform.x/y are px, width/height are 0..1.',
+    },
+    image: {
+      positionUnit: 'px (top-level) | 0..1 (in group/stack)',
+      sizeUnit: '0..1',
+      fields: {
+        'transform.x': 'px (top-level) | 0..1 (in group/stack)',
+        'transform.y': 'px (top-level) | 0..1 (in group/stack)',
+        width: '0..1',
+        height: '0..1',
+        cornerRadius: '0..1',
+      },
+      notes: 'MIXED UNITS at top level: transform.x/y are px, width/height/cornerRadius are 0..1.',
+    },
+  } satisfies Record<LayerSpec['type'], LayerUnitSpec>,
+} as const;
 
 export type AspectPreset = '9:16' | '16:9';
 export type ThemeId =
@@ -85,6 +360,7 @@ export interface TransformSpec {
 export interface LayerBase extends LayerStyleProps {
   id: string;
   name?: string;
+  visible?: boolean;
   startTime: number;
   endTime: number;
   zIndex?: number;
@@ -453,6 +729,17 @@ export interface GaugeLayerSpec extends LayerBase {
   thresholds?: GaugeThreshold[];
 }
 
+export type ImageFitMode = 'contain' | 'cover' | 'fill';
+
+export interface ImageLayerSpec extends LayerBase {
+  type: 'image';
+  assetId: string;
+  width: number;
+  height: number;
+  fit?: ImageFitMode;
+  cornerRadius?: number;
+}
+
 export type LayerSpec =
   | GroupLayerSpec
   | StackLayerSpec
@@ -469,7 +756,8 @@ export type LayerSpec =
   | MockupLayerSpec
   | CodeBlockLayerSpec
   | SpeechBubbleLayerSpec
-  | GaugeLayerSpec;
+  | GaugeLayerSpec
+  | ImageLayerSpec;
 
 export interface CameraSpec {
   x?: AnimatableNumber;
@@ -511,8 +799,20 @@ export interface AudioCueSpec {
   gain?: number;
 }
 
+export interface AudioTrackSpec {
+  id: string;
+  assetId: string;
+  startSec?: number;
+  offsetSec?: number;
+  durationSec?: number;
+  volume?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  loop?: boolean;
+}
+
 export interface SceneDocument {
-  schemaVersion: typeof SCENE_SCHEMA_VERSION;
+  schemaVersion: SupportedSchemaVersion;
   id: string;
   title: string;
   description?: string;
@@ -521,9 +821,11 @@ export interface SceneDocument {
   fps: number;
   duration?: number;
   seed: number;
+  masterVolume?: number;
   camera?: CameraSpec;
   transitionIn?: TransitionInSpec;
   audioCues?: AudioCueSpec[];
+  audioTracks?: AudioTrackSpec[];
   theme?: ThemeId;
   hideCaptionBar?: boolean;
   layers?: LayerSpec[];
@@ -784,6 +1086,9 @@ function validateLayer(
   }
   if (raw.screenSpace !== undefined && typeof raw.screenSpace !== 'boolean') {
     errors.push({ path: `${path}.screenSpace`, message: 'screenSpace must be a boolean' });
+  }
+  if (raw.visible !== undefined && typeof raw.visible !== 'boolean') {
+    errors.push({ path: `${path}.visible`, message: 'visible must be a boolean' });
   }
   validateTransform(raw.transform, `${path}.transform`, errors);
   if (raw.shadow !== undefined) {
@@ -1185,13 +1490,131 @@ function validateLayer(
       }
       break;
     }
+    case 'image': {
+      if (typeof raw.assetId !== 'string' || raw.assetId.trim().length === 0) {
+        errors.push({ path: `${path}.assetId`, message: 'image assetId must be a non-empty string' });
+      }
+      if (!isFiniteNumber(raw.width) || raw.width <= 0 || raw.width > 1) {
+        errors.push({ path: `${path}.width`, message: 'image width must be a normalized fraction in (0, 1]' });
+      }
+      if (!isFiniteNumber(raw.height) || raw.height <= 0 || raw.height > 1) {
+        errors.push({ path: `${path}.height`, message: 'image height must be a normalized fraction in (0, 1]' });
+      }
+      if (raw.fit !== undefined && !['contain', 'cover', 'fill'].includes(String(raw.fit))) {
+        errors.push({ path: `${path}.fit`, message: `Invalid image fit mode: ${String(raw.fit)}` });
+      }
+      if (raw.cornerRadius !== undefined && (!isFiniteNumber(raw.cornerRadius) || raw.cornerRadius < 0 || raw.cornerRadius > 1)) {
+        errors.push({ path: `${path}.cornerRadius`, message: 'image cornerRadius must be between 0 and 1' });
+      }
+      break;
+    }
     default:
       errors.push({ path: `${path}.type`, message: `Unknown layer type: ${String(raw.type)}` });
   }
 }
 
-export function validateSceneDocument(input: unknown): ValidationResult {
+/**
+ * Pure lossless migration from SceneDocument v1 -> v2.
+ * Preserves both single-scene and multi-scene (`scenes[]`) documents, containers,
+ * camera specs, transitions, themes, and all 16 v1 layer types without mutating input.
+ */
+export function migrateSceneDocument(rawDoc: unknown): unknown {
+  if (!isRecord(rawDoc)) return rawDoc;
+  if (rawDoc.schemaVersion === 1) {
+    return {
+      ...rawDoc,
+      schemaVersion: SCENE_SCHEMA_VERSION,
+      ...(Array.isArray(rawDoc.layers) ? { layers: [...rawDoc.layers] } : {}),
+      ...(Array.isArray(rawDoc.audioCues) ? { audioCues: [...rawDoc.audioCues] } : {}),
+      ...(Array.isArray(rawDoc.scenes)
+        ? {
+            scenes: rawDoc.scenes.map((sc) =>
+              isRecord(sc)
+                ? {
+                    ...sc,
+                    ...(Array.isArray(sc.layers) ? { layers: [...sc.layers] } : {}),
+                    ...(Array.isArray(sc.audioCues) ? { audioCues: [...sc.audioCues] } : {}),
+                  }
+                : sc,
+            ),
+          }
+        : {}),
+    };
+  }
+  return rawDoc;
+}
+
+function layerTreeHasV2Features(layers: readonly LayerSpec[] | undefined): boolean {
+  if (!layers) return false;
+  for (const layer of layers) {
+    if (layer.type === 'image' || layer.visible === false) return true;
+    if ((layer.type === 'group' || layer.type === 'stack') && layerTreeHasV2Features(layer.children)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if the document uses any schema v2-only fields (image layers,
+ * visible: false, masterVolume, or audioTracks).
+ */
+export function hasV2DocumentFeatures(doc: SceneDocument): boolean {
+  if (doc.masterVolume !== undefined) return true;
+  if (doc.audioTracks && doc.audioTracks.length > 0) return true;
+  if (layerTreeHasV2Features(doc.layers)) return true;
+  if (doc.scenes) {
+    for (const sc of doc.scenes) {
+      if (layerTreeHasV2Features(sc.layers)) return true;
+    }
+  }
+  return false;
+}
+
+function validateAudioTracks(value: unknown, path: string, errors: ValidationError[]): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path, message: 'audioTracks must be an array' });
+    return;
+  }
+  value.forEach((track, i) => {
+    const tPath = `${path}[${i}]`;
+    if (!isRecord(track)) {
+      errors.push({ path: tPath, message: 'Audio track must be an object' });
+      return;
+    }
+    if (typeof track.id !== 'string' || track.id.trim().length === 0) {
+      errors.push({ path: `${tPath}.id`, message: 'Audio track id must be a non-empty string' });
+    }
+    if (typeof track.assetId !== 'string' || track.assetId.trim().length === 0) {
+      errors.push({ path: `${tPath}.assetId`, message: 'Audio track assetId must be a non-empty string' });
+    }
+    if (track.startSec !== undefined && (!isFiniteNumber(track.startSec) || track.startSec < 0)) {
+      errors.push({ path: `${tPath}.startSec`, message: 'startSec must be >= 0' });
+    }
+    if (track.offsetSec !== undefined && (!isFiniteNumber(track.offsetSec) || track.offsetSec < 0)) {
+      errors.push({ path: `${tPath}.offsetSec`, message: 'offsetSec must be >= 0' });
+    }
+    if (track.durationSec !== undefined && (!isFiniteNumber(track.durationSec) || track.durationSec <= 0)) {
+      errors.push({ path: `${tPath}.durationSec`, message: 'durationSec must be > 0' });
+    }
+    if (track.volume !== undefined && (!isFiniteNumber(track.volume) || track.volume < 0 || track.volume > 1)) {
+      errors.push({ path: `${tPath}.volume`, message: 'volume must be between 0 and 1' });
+    }
+    if (track.fadeInSec !== undefined && (!isFiniteNumber(track.fadeInSec) || track.fadeInSec < 0)) {
+      errors.push({ path: `${tPath}.fadeInSec`, message: 'fadeInSec must be >= 0' });
+    }
+    if (track.fadeOutSec !== undefined && (!isFiniteNumber(track.fadeOutSec) || track.fadeOutSec < 0)) {
+      errors.push({ path: `${tPath}.fadeOutSec`, message: 'fadeOutSec must be >= 0' });
+    }
+    if (track.loop !== undefined && typeof track.loop !== 'boolean') {
+      errors.push({ path: `${tPath}.loop`, message: 'loop must be a boolean' });
+    }
+  });
+}
+
+export function validateSceneDocument(rawInput: unknown): ValidationResult {
   const errors: ValidationError[] = [];
+  const input = migrateSceneDocument(rawInput);
   if (!isRecord(input)) {
     return { ok: false, errors: [{ path: '$', message: 'SceneDocument must be a JSON object' }] };
   }
@@ -1199,7 +1622,7 @@ export function validateSceneDocument(input: unknown): ValidationResult {
   if (input.schemaVersion !== SCENE_SCHEMA_VERSION) {
     errors.push({
       path: 'schemaVersion',
-      message: `Expected schemaVersion ${SCENE_SCHEMA_VERSION}, got ${String(input.schemaVersion)}`,
+      message: `Expected schemaVersion 1 or ${SCENE_SCHEMA_VERSION}, got ${String(input.schemaVersion)}`,
     });
   }
   if (typeof input.id !== 'string' || input.id.trim().length === 0) {
@@ -1328,8 +1751,15 @@ export function validateSceneDocument(input: unknown): ValidationResult {
     }
   }
 
+  if (input.masterVolume !== undefined && (!isFiniteNumber(input.masterVolume) || input.masterVolume < 0 || input.masterVolume > 1)) {
+    errors.push({ path: 'masterVolume', message: 'masterVolume must be between 0 and 1' });
+  }
+
   if (input.audioCues !== undefined || !hasScenes) {
     validateAudioCues(input.audioCues, 'audioCues', errors);
+  }
+  if (input.audioTracks !== undefined) {
+    validateAudioTracks(input.audioTracks, 'audioTracks', errors);
   }
 
   if (input.layers !== undefined || !hasScenes) {
@@ -1367,6 +1797,7 @@ function validateActiveFaceBudget(input: Record<string, unknown>, errors: Valida
     let total = 0;
     for (const raw of layers) {
       if (!isRecord(raw)) continue;
+      if (raw.visible === false) continue;
       const start = isFiniteNumber(raw.startTime) ? raw.startTime : 0;
       const end = isFiniteNumber(raw.endTime) ? raw.endTime : Number.POSITIVE_INFINITY;
       if (time < start || time > end) continue;

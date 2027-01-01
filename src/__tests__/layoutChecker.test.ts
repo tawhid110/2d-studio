@@ -95,8 +95,11 @@ describe('motion-aware layout diagnostics', () => {
     expect(codes).toContain('LAYOUT_STACK_OVERFLOW');
     expect(codes).toContain('LAYOUT_SIBLING_OVERLAP');
     expect(codes).toContain('LAYOUT_3D_PROXIMITY');
-    expect(diagnostics.every((diagnostic) => !/\bpx\b/i.test(diagnostic.message))).toBe(true);
-    expect(diagnostics.some((diagnostic) => diagnostic.message.includes('(normalized 0..1)'))).toBe(true);
+    const headerDiag = diagnostics.find((d) => d.code === 'LAYOUT_HEADER_OVERLAP' && d.nodeId === 'header-hit');
+    const stackDiag = diagnostics.find((d) => d.code === 'LAYOUT_STACK_OVERFLOW' && d.nodeId === 'overflow');
+    expect(headerDiag?.stage).toBe('LAYOUT');
+    expect(headerDiag?.message).toMatch(/transform\.y by at least \d+px/);
+    expect(stackDiag?.message).toContain('(normalized 0..1)');
   });
 
   it('samples a moving offscreen violation at its intermediate keyframe', () => {

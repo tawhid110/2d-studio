@@ -1,4 +1,4 @@
-import type { AudioCueSpec, SceneDocument } from './schema';
+import { migrateSceneDocument, type AudioCueSpec, type SceneDocument } from './schema';
 import { hashSigned } from './math';
 
 export const MAX_CUE_DURATION_SEC = 2.5;
@@ -22,7 +22,8 @@ export function getAudioCueDuration(kind: AudioCueSpec['kind']): number {
   return Math.min(MAX_CUE_DURATION_SEC, CUE_DURATIONS[kind]);
 }
 
-export function resolveAudioCues(doc: SceneDocument): AudioCueSpec[] {
+export function resolveAudioCues(rawDoc: SceneDocument): AudioCueSpec[] {
+  const doc = migrateSceneDocument(rawDoc) as SceneDocument;
   const resolved: AudioCueSpec[] = [...(doc.audioCues ?? [])].map((cue) => ({ ...cue }));
   let sceneStart = 0;
   for (const scene of doc.scenes ?? []) {

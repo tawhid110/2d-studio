@@ -1,11 +1,13 @@
 import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
+import { DIAGNOSTIC_CODES, errorToDiagnostic, formatDiagnostic } from '../core/diagnostics';
 import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
 import { FrameGovernor, type GovernorMode, type GovernorTelemetry } from '../core/governor';
 import { ResourceLedger, estimateCanvasBytes, type LedgerSnapshot } from '../core/ledger';
-import { drawEvaluatedFrame } from '../core/render';
+import { drawDebugOverlay, drawEvaluatedFrame, type RenderAssets } from '../core/render';
 import type { SceneDocument } from '../core/schema';
+import type { DecodedAudioPcm } from '../export/synthAudio';
 import { SfxPreview } from './sfxPreview';
 
 export interface StagePreviewProps {
@@ -14,7 +16,10 @@ export interface StagePreviewProps {
   governorMode: GovernorMode;
   ledger: ResourceLedger;
   fontsReady: boolean;
-  onTelemetry: (telemetry: GovernorTelemetry, ledgerSnapshot: LedgerSnapshot) => void;
+  assets?: RenderAssets;
+  audioAssets?: ReadonlyMap<string, DecodedAudioPcm>;
+  assetsRevision?: number;
+  onTelemetry?: (telemetry: GovernorTelemetry, ledgerSnapshot: LedgerSnapshot) => void;
 }
 
 export function StagePreview({
@@ -23,20 +28,26 @@ export function StagePreview({
   governorMode,
   ledger,
   fontsReady,
+  assets,
+  audioAssets,
+  assetsRevision = 0,
   onTelemetry,
 }: StagePreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const governorRef = useRef<FrameGovernor>(new FrameGovernor(governorMode));
   const docRef = useRef<SceneDocument>(doc);
   const previousSceneRef = useRef<SceneDocument | undefined>(previousScene);
+  const assetsRef = useRef<RenderAssets>(assets ?? {});
   const onTelemetryRef = useRef(onTelemetry);
   const ledgerRef = useRef(ledger);
   const sfxPreviewRef = useRef<SfxPreview | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [isMuted, setIsMuted] = useState(false);
+  const [debugOverlay, setDebugOverlay] = useState(false);
   const [audioError, setAudioError] = useState('');
   const isPlayingRef = useRef(true);
+  const debugOverlayRef = useRef(false);
 
   const timeRef = useRef(0);
   const [displayTime, setDisplayTime] = useState(0);
@@ -44,9 +55,11 @@ export function StagePreview({
 
   docRef.current = doc;
   previousSceneRef.current = previousScene;
+  assetsRef.current = assets ?? {};
   onTelemetryRef.current = onTelemetry;
   ledgerRef.current = ledger;
   isPlayingRef.current = isPlaying;
+  debugOverlayRef.current = debugOverlay;
 
   // Sync governor mode changes without restarting the canvas loop
   useEffect(() => {
@@ -65,6 +78,10 @@ export function StagePreview({
   useEffect(() => {
     sfxPreviewRef.current?.setDocument(doc);
   }, [doc]);
+
+  useEffect(() => {
+    sfxPreviewRef.current?.setAudioAssets(audioAssets);
+  }, [audioAssets, assetsRevision]);
 
   // Start newly selected scenes at frame zero so their transition-in can play.
   useEffect(() => {
@@ -88,7 +105,6 @@ export function StagePreview({
     let lastHudPushMs = 0;
     let lastTimeUiPushMs = 0;
     let lastBackingKey = '';
-    const assets = {};
 
     const renderAtCurrentTime = (forceDraw: boolean) => {
       const canvas = canvasRef.current;
@@ -120,7 +136,10 @@ export function StagePreview({
 
       const t0 = performance.now();
       const evaluated = evalSceneAt(currentDoc, timeRef.current, previousSceneRef.current);
-      drawEvaluatedFrame(ctx, evaluated, assets, profile);
+      drawEvaluatedFrame(ctx, evaluated, assetsRef.current, profile);
+      if (debugOverlayRef.current) {
+        drawDebugOverlay(ctx, evaluated, profile);
+      }
       const costMs = performance.now() - t0;
       governor.recordFrameDuration(costMs);
     };
@@ -151,7 +170,7 @@ export function StagePreview({
 
       if (nowMs - lastHudPushMs >= 250) {
         lastHudPushMs = nowMs;
-        onTelemetryRef.current(
+        onTelemetryRef.current?.(
           governor.getTelemetry(),
           ledgerRef.current.getSnapshot(),
         );
@@ -168,7 +187,7 @@ export function StagePreview({
     };
   }, []);
 
-  // Re-draw immediately when paused and fonts finish loading or doc edits arrive
+  // Re-draw immediately when paused and fonts finish loading, doc edits arrive, assets change, or debug overlay toggles
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -176,13 +195,20 @@ export function StagePreview({
     if (!ctx) return;
     const profile = governorRef.current.getProfile();
     const evaluated = evalSceneAt(doc, timeRef.current, previousScene);
-    drawEvaluatedFrame(ctx, evaluated, {}, profile);
-  }, [doc, fontsReady, previousScene]);
+    drawEvaluatedFrame(ctx, evaluated, assetsRef.current, profile);
+    if (debugOverlay) {
+      drawDebugOverlay(ctx, evaluated, profile);
+    }
+  }, [doc, fontsReady, previousScene, debugOverlay, assetsRevision]);
 
   const handleTogglePlay = () => {
     if (!isPlaying) {
       void sfxPreviewRef.current?.unlock().catch((error: unknown) => {
-        setAudioError(error instanceof Error ? error.message : String(error));
+        setAudioError(
+          formatDiagnostic(
+            errorToDiagnostic('AUDIO', DIAGNOSTIC_CODES.AUDIO_CONTEXT_UNLOCK_FAILED, error),
+          ),
+        );
       });
     }
     setIsPlaying((prev) => !prev);
@@ -193,7 +219,11 @@ export function StagePreview({
     sfxPreviewRef.current?.seek(0);
     setDisplayTime(0);
     void sfxPreviewRef.current?.unlock().catch((error: unknown) => {
-      setAudioError(error instanceof Error ? error.message : String(error));
+      setAudioError(
+        formatDiagnostic(
+          errorToDiagnostic('AUDIO', DIAGNOSTIC_CODES.AUDIO_CONTEXT_UNLOCK_FAILED, error),
+        ),
+      );
     });
     setIsPlaying(true);
   };
@@ -207,12 +237,12 @@ export function StagePreview({
     if (canvas) {
       const ctx = canvas.getContext('2d', { alpha: false });
       if (ctx) {
-        drawEvaluatedFrame(
-          ctx,
-          evalSceneAt(doc, clamped, previousSceneRef.current),
-          {},
-          governorRef.current.getProfile(),
-        );
+        const profile = governorRef.current.getProfile();
+        const evaluated = evalSceneAt(doc, clamped, previousSceneRef.current);
+        drawEvaluatedFrame(ctx, evaluated, assetsRef.current, profile);
+        if (debugOverlayRef.current) {
+          drawDebugOverlay(ctx, evaluated, profile);
+        }
       }
     }
   };
@@ -222,7 +252,11 @@ export function StagePreview({
     setIsMuted(nextMuted);
     setAudioError('');
     void sfxPreviewRef.current?.setMuted(nextMuted).catch((error: unknown) => {
-      setAudioError(error instanceof Error ? error.message : String(error));
+      setAudioError(
+        formatDiagnostic(
+          errorToDiagnostic('AUDIO', DIAGNOSTIC_CODES.AUDIO_MUTE_FAILED, error),
+        ),
+      );
     });
   };
 
@@ -250,6 +284,7 @@ export function StagePreview({
             data-testid="stage-canvas"
             data-scene-id={doc.id}
             data-virtual-size={`${doc.width}x${doc.height}`}
+            data-debug-overlay={debugOverlay ? 'on' : 'off'}
             aria-label={`${doc.title} preview canvas (${doc.width} by ${doc.height})`}
             className="block w-full h-full object-contain"
           />
@@ -277,6 +312,21 @@ export function StagePreview({
             className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
           >
             {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            data-testid="debug-overlay-toggle"
+            onClick={() => setDebugOverlay((prev) => !prev)}
+            aria-label={debugOverlay ? 'Hide debug overlay' : 'Show debug overlay'}
+            aria-pressed={debugOverlay}
+            className={`inline-flex items-center justify-center min-h-[36px] sm:min-h-[32px] px-2.5 rounded-full text-[11px] font-mono font-semibold tracking-wide border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+              debugOverlay
+                ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60 hover:bg-cyan-500/30'
+                : 'bg-zinc-800/80 text-zinc-400 border-zinc-700/80 hover:text-zinc-200 hover:bg-zinc-700/80'
+            }`}
+          >
+            Debug
           </button>
 
           <button
