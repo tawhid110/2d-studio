@@ -9,6 +9,22 @@ import { projectConvexSolid } from './projector25d';
 export const SCENE_SCHEMA_VERSION = 1 as const;
 
 export type AspectPreset = '9:16' | '16:9';
+export type ThemeId =
+  | 'dark_slate'
+  | 'paper_editorial'
+  | 'manga_ink'
+  | 'terminal_dark'
+  | 'warm_sunset';
+
+export interface LayerStyleProps {
+  shadow?: { color?: string; blur: number; offsetX?: number; offsetY?: number };
+  strokeDash?: number[];
+  fillGradient?: {
+    type: 'linear' | 'radial';
+    angle?: number;
+    stops: Array<{ offset: number; color: string }>;
+  };
+}
 
 export type EasingName =
   | 'linear'
@@ -66,7 +82,7 @@ export interface TransformSpec {
   opacity?: AnimatableNumber;
 }
 
-export interface LayerBase {
+export interface LayerBase extends LayerStyleProps {
   id: string;
   name?: string;
   startTime: number;
@@ -122,7 +138,14 @@ export interface StackLayerSpec extends Omit<LayerBase, 'transform' | 'startTime
 
 export interface BackgroundLayerSpec extends LayerBase {
   type: 'background';
-  style: 'solid' | 'linearGradient' | 'radialGradient';
+  style:
+    | 'solid'
+    | 'linearGradient'
+    | 'radialGradient'
+    | 'paper_grid'
+    | 'dot_matrix'
+    | 'speed_lines'
+    | 'gradient_mesh';
   colors: string[];
   angleDeg?: number;
   parallax?: number;
@@ -181,6 +204,10 @@ export interface ShapeLayerSpec extends LayerBase {
     phaseSpeed: number;
     samples?: number;
     harmonics?: number;
+    mode?: 'sine' | 'bars' | 'pulse' | 'area';
+    barCount?: number;
+    fillOpacity?: number;
+    mirror?: boolean;
   };
   /** Used for shape === 'line' */
   x2?: AnimatableNumber;
@@ -367,6 +394,65 @@ export interface FxLayerSpec extends LayerBase {
   count?: number;
 }
 
+export interface MockupLayerSpec extends LayerBase {
+  type: 'mockup';
+  width: number;
+  height: number;
+  device?: 'phone' | 'browser' | 'terminal_window' | 'card';
+  title?: string;
+  url?: string;
+  chromeColor?: string;
+  screenColor?: string;
+  borderColor?: string;
+  cornerRadius?: number;
+}
+
+export type CodeLanguage = 'ts' | 'js' | 'python' | 'json' | 'bash' | 'plain';
+
+export interface CodeBlockLayerSpec extends LayerBase {
+  type: 'code_block';
+  width: number;
+  height: number;
+  code: string;
+  language?: CodeLanguage;
+  highlightLines?: number[];
+  lineNumbers?: boolean;
+  revealProgress?: AnimatableNumber;
+}
+
+export interface SpeechBubbleLayerSpec extends LayerBase {
+  type: 'speech_bubble';
+  width: number;
+  height: number;
+  text: string;
+  style?: 'round' | 'manga' | 'thought' | 'shout';
+  tailDirection?: 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right' | 'left' | 'right' | 'none';
+  fill?: string;
+  stroke?: string;
+  textColor?: string;
+  revealProgress?: AnimatableNumber;
+}
+
+export interface GaugeThreshold {
+  at: number;
+  color: string;
+}
+
+export interface GaugeLayerSpec extends LayerBase {
+  type: 'gauge';
+  width: number;
+  height: number;
+  variant?: 'arc' | 'ring' | 'bar';
+  value: AnimatableNumber;
+  min?: number;
+  max?: number;
+  label?: string;
+  unit?: string;
+  trackColor?: string;
+  fillColor?: string;
+  thresholds?: GaugeThreshold[];
+}
+
 export type LayerSpec =
   | GroupLayerSpec
   | StackLayerSpec
@@ -379,7 +465,11 @@ export type LayerSpec =
   | SplitCompareLayerSpec
   | CounterLayerSpec
   | CalloutLayerSpec
-  | FxLayerSpec;
+  | FxLayerSpec
+  | MockupLayerSpec
+  | CodeBlockLayerSpec
+  | SpeechBubbleLayerSpec
+  | GaugeLayerSpec;
 
 export interface CameraSpec {
   x?: AnimatableNumber;
@@ -404,7 +494,19 @@ export interface TransitionInSpec {
 
 export interface AudioCueSpec {
   t: number;
-  kind: 'kick' | 'pulse' | 'chime' | 'whoosh' | 'accent' | 'impact' | 'pop' | 'tick';
+  kind:
+    | 'kick'
+    | 'pulse'
+    | 'chime'
+    | 'whoosh'
+    | 'accent'
+    | 'impact'
+    | 'pop'
+    | 'tick'
+    | 'riser'
+    | 'bass_drop'
+    | 'glitch'
+    | 'ding';
   pitchHz?: number;
   gain?: number;
 }
@@ -422,6 +524,8 @@ export interface SceneDocument {
   camera?: CameraSpec;
   transitionIn?: TransitionInSpec;
   audioCues?: AudioCueSpec[];
+  theme?: ThemeId;
+  hideCaptionBar?: boolean;
   layers?: LayerSpec[];
   scenes?: SceneSegment[];
 }
@@ -443,6 +547,8 @@ export interface SceneSegment {
   header?: TextLayerSpec;
   caption?: TextLayerSpec;
   audioCues?: AudioCueSpec[];
+  theme?: ThemeId;
+  hideCaptionBar?: boolean;
   layers: LayerSpec[];
 }
 export type SceneDef = SceneSegment;
@@ -495,7 +601,19 @@ const VALID_CUES = new Set<string>([
   'impact',
   'pop',
   'tick',
+  'riser',
+  'bass_drop',
+  'glitch',
+  'ding',
 ]);
+const VALID_THEMES = new Set<string>([
+  'dark_slate',
+  'paper_editorial',
+  'manga_ink',
+  'terminal_dark',
+  'warm_sunset',
+]);
+const VALID_CODE_LANGUAGES = new Set<string>(['ts', 'js', 'python', 'json', 'bash', 'plain']);
 const VALID_FX = new Set<string>(['pulse_rings', 'starburst', 'sparks', 'scan_beam']);
 const VALID_TRANSITIONS = new Set<string>([
   'cut',
@@ -668,6 +786,42 @@ function validateLayer(
     errors.push({ path: `${path}.screenSpace`, message: 'screenSpace must be a boolean' });
   }
   validateTransform(raw.transform, `${path}.transform`, errors);
+  if (raw.shadow !== undefined) {
+    if (!isRecord(raw.shadow)) {
+      errors.push({ path: `${path}.shadow`, message: 'shadow must be an object' });
+    } else {
+      if (!isFiniteNumber(raw.shadow.blur) || raw.shadow.blur < 0 || raw.shadow.blur > 1) {
+        errors.push({ path: `${path}.shadow.blur`, message: 'shadow blur must be between 0 and 1' });
+      }
+      for (const key of ['offsetX', 'offsetY'] as const) {
+        if (raw.shadow[key] !== undefined && (!isFiniteNumber(raw.shadow[key]) || raw.shadow[key] < 0 || raw.shadow[key] > 1)) {
+          errors.push({ path: `${path}.shadow.${key}`, message: `${key} must be between 0 and 1` });
+        }
+      }
+      if (raw.shadow.color !== undefined && typeof raw.shadow.color !== 'string') {
+        errors.push({ path: `${path}.shadow.color`, message: 'shadow color must be a string' });
+      }
+    }
+  }
+  if (raw.strokeDash !== undefined && (!Array.isArray(raw.strokeDash) ||
+      !raw.strokeDash.every((value) => isFiniteNumber(value) && value >= 0 && value <= 1))) {
+    errors.push({ path: `${path}.strokeDash`, message: 'strokeDash values must be normalized fractions between 0 and 1' });
+  }
+  if (raw.fillGradient !== undefined) {
+    if (!isRecord(raw.fillGradient) || !['linear', 'radial'].includes(String(raw.fillGradient.type)) ||
+        !Array.isArray(raw.fillGradient.stops) || raw.fillGradient.stops.length < 2) {
+      errors.push({ path: `${path}.fillGradient`, message: 'fillGradient requires a linear or radial type and at least two stops' });
+    } else {
+      raw.fillGradient.stops.forEach((stop, stopIndex) => {
+        if (!isRecord(stop) || !isFiniteNumber(stop.offset) || stop.offset < 0 || stop.offset > 1 || typeof stop.color !== 'string') {
+          errors.push({ path: `${path}.fillGradient.stops[${stopIndex}]`, message: 'Gradient stops require normalized offset and color' });
+        }
+      });
+      if (raw.fillGradient.angle !== undefined && !isFiniteNumber(raw.fillGradient.angle)) {
+        errors.push({ path: `${path}.fillGradient.angle`, message: 'gradient angle must be finite' });
+      }
+    }
+  }
 
   switch (raw.type) {
     case 'group':
@@ -721,8 +875,77 @@ function validateLayer(
       }
       break;
     }
+    case 'mockup': {
+      for (const key of ['width', 'height'] as const) {
+        if (!isFiniteNumber(raw[key]) || raw[key] <= 0 || raw[key] > 1) {
+          errors.push({ path: `${path}.${key}`, message: `${key} must be a normalized fraction in (0, 1]` });
+        }
+      }
+      if (raw.device !== undefined && !['phone', 'browser', 'terminal_window', 'card'].includes(String(raw.device))) {
+        errors.push({ path: `${path}.device`, message: 'Invalid mockup device' });
+      }
+      for (const key of ['title', 'url', 'chromeColor', 'screenColor', 'borderColor'] as const) {
+        if (raw[key] !== undefined && typeof raw[key] !== 'string') errors.push({ path: `${path}.${key}`, message: `${key} must be a string` });
+      }
+      if (raw.cornerRadius !== undefined && (!isFiniteNumber(raw.cornerRadius) || raw.cornerRadius < 0 || raw.cornerRadius > 1)) {
+        errors.push({ path: `${path}.cornerRadius`, message: 'cornerRadius must be between 0 and 1' });
+      }
+      break;
+    }
+    case 'code_block': {
+      for (const key of ['width', 'height'] as const) {
+        if (!isFiniteNumber(raw[key]) || raw[key] <= 0 || raw[key] > 1) {
+          errors.push({ path: `${path}.${key}`, message: `${key} must be a normalized fraction in (0, 1]` });
+        }
+      }
+      if (typeof raw.code !== 'string') errors.push({ path: `${path}.code`, message: 'code must be a string' });
+      if (raw.language !== undefined && !VALID_CODE_LANGUAGES.has(String(raw.language))) errors.push({ path: `${path}.language`, message: 'Invalid code language' });
+      if (raw.highlightLines !== undefined && (!Array.isArray(raw.highlightLines) || !raw.highlightLines.every((line) => Number.isInteger(line) && (line as number) > 0))) {
+        errors.push({ path: `${path}.highlightLines`, message: 'highlightLines must contain positive line numbers' });
+      }
+      if (raw.lineNumbers !== undefined && typeof raw.lineNumbers !== 'boolean') errors.push({ path: `${path}.lineNumbers`, message: 'lineNumbers must be a boolean' });
+      if (raw.revealProgress !== undefined) validateAnimatableNumber(raw.revealProgress, `${path}.revealProgress`, errors);
+      break;
+    }
+    case 'speech_bubble': {
+      for (const key of ['width', 'height'] as const) {
+        if (!isFiniteNumber(raw[key]) || raw[key] <= 0 || raw[key] > 1) {
+          errors.push({ path: `${path}.${key}`, message: `${key} must be a normalized fraction in (0, 1]` });
+        }
+      }
+      if (typeof raw.text !== 'string') errors.push({ path: `${path}.text`, message: 'text must be a string' });
+      if (raw.style !== undefined && !['round', 'manga', 'thought', 'shout'].includes(String(raw.style))) errors.push({ path: `${path}.style`, message: 'Invalid speech bubble style' });
+      if (raw.tailDirection !== undefined && !['bottom-left', 'bottom-right', 'top-left', 'top-right', 'left', 'right', 'none'].includes(String(raw.tailDirection))) {
+        errors.push({ path: `${path}.tailDirection`, message: 'Invalid tailDirection' });
+      }
+      for (const key of ['fill', 'stroke', 'textColor'] as const) {
+        if (raw[key] !== undefined && typeof raw[key] !== 'string') errors.push({ path: `${path}.${key}`, message: `${key} must be a string` });
+      }
+      if (raw.revealProgress !== undefined) validateAnimatableNumber(raw.revealProgress, `${path}.revealProgress`, errors);
+      break;
+    }
+    case 'gauge': {
+      for (const key of ['width', 'height'] as const) {
+        if (!isFiniteNumber(raw[key]) || raw[key] <= 0 || raw[key] > 1) {
+          errors.push({ path: `${path}.${key}`, message: `${key} must be a normalized fraction in (0, 1]` });
+        }
+      }
+      validateAnimatableNumber(raw.value, `${path}.value`, errors);
+      for (const key of ['min', 'max'] as const) {
+        if (raw[key] !== undefined && !isFiniteNumber(raw[key])) errors.push({ path: `${path}.${key}`, message: `${key} must be finite` });
+      }
+      if (isFiniteNumber(raw.min) && isFiniteNumber(raw.max) && raw.max <= raw.min) errors.push({ path: `${path}.max`, message: 'max must be greater than min' });
+      if (raw.variant !== undefined && !['arc', 'ring', 'bar'].includes(String(raw.variant))) errors.push({ path: `${path}.variant`, message: 'Invalid gauge variant' });
+      for (const key of ['label', 'unit', 'trackColor', 'fillColor'] as const) {
+        if (raw[key] !== undefined && typeof raw[key] !== 'string') errors.push({ path: `${path}.${key}`, message: `${key} must be a string` });
+      }
+      if (raw.thresholds !== undefined && (!Array.isArray(raw.thresholds) || !raw.thresholds.every((threshold) => isRecord(threshold) && isFiniteNumber(threshold.at) && typeof threshold.color === 'string'))) {
+        errors.push({ path: `${path}.thresholds`, message: 'thresholds require finite at values and colors' });
+      }
+      break;
+    }
     case 'background': {
-      if (raw.style !== 'solid' && raw.style !== 'linearGradient' && raw.style !== 'radialGradient') {
+      if (!['solid', 'linearGradient', 'radialGradient', 'paper_grid', 'dot_matrix', 'speed_lines', 'gradient_mesh'].includes(String(raw.style))) {
         errors.push({ path: `${path}.style`, message: 'Invalid background style' });
       }
       if (!Array.isArray(raw.colors) || raw.colors.length === 0 || !raw.colors.every((c) => typeof c === 'string')) {
@@ -743,6 +966,34 @@ function validateLayer(
       if (raw.x2 !== undefined) validateAnimatableNumber(raw.x2, `${path}.x2`, errors);
       if (raw.y2 !== undefined) validateAnimatableNumber(raw.y2, `${path}.y2`, errors);
       if (raw.drawProgress !== undefined) validateAnimatableNumber(raw.drawProgress, `${path}.drawProgress`, errors);
+      if (raw.wave !== undefined) {
+        if (!isRecord(raw.wave)) {
+          errors.push({ path: `${path}.wave`, message: 'wave must be an object' });
+        } else {
+          for (const key of ['length', 'cycles', 'phaseSpeed'] as const) {
+            if (!isFiniteNumber(raw.wave[key])) errors.push({ path: `${path}.wave.${key}`, message: `${key} must be finite` });
+          }
+          if (raw.wave.amplitude !== undefined) validateAnimatableNumber(raw.wave.amplitude, `${path}.wave.amplitude`, errors);
+          if (raw.wave.samples !== undefined && (!isFiniteNumber(raw.wave.samples) || raw.wave.samples < 2)) {
+            errors.push({ path: `${path}.wave.samples`, message: 'samples must be >= 2' });
+          }
+          if (raw.wave.harmonics !== undefined && (!isFiniteNumber(raw.wave.harmonics) || raw.wave.harmonics < 1)) {
+            errors.push({ path: `${path}.wave.harmonics`, message: 'harmonics must be >= 1' });
+          }
+          if (raw.wave.mode !== undefined && !['sine', 'bars', 'pulse', 'area'].includes(String(raw.wave.mode))) {
+            errors.push({ path: `${path}.wave.mode`, message: 'Invalid wave mode' });
+          }
+          if (raw.wave.barCount !== undefined && (!isFiniteNumber(raw.wave.barCount) || raw.wave.barCount < 1)) {
+            errors.push({ path: `${path}.wave.barCount`, message: 'barCount must be >= 1' });
+          }
+          if (raw.wave.fillOpacity !== undefined && (!isFiniteNumber(raw.wave.fillOpacity) || raw.wave.fillOpacity < 0 || raw.wave.fillOpacity > 1)) {
+            errors.push({ path: `${path}.wave.fillOpacity`, message: 'fillOpacity must be between 0 and 1' });
+          }
+          if (raw.wave.mirror !== undefined && typeof raw.wave.mirror !== 'boolean') {
+            errors.push({ path: `${path}.wave.mirror`, message: 'mirror must be a boolean' });
+          }
+        }
+      }
       if (raw.signalPulses !== undefined) {
         if (!isRecord(raw.signalPulses)) {
           errors.push({ path: `${path}.signalPulses`, message: 'signalPulses must be an object' });
@@ -982,6 +1233,12 @@ export function validateSceneDocument(input: unknown): ValidationResult {
         if (typeof scene.id !== 'string' || scene.id.trim().length === 0) {
           errors.push({ path: `${scenePath}.id`, message: 'Scene id must be a non-empty string' });
         }
+        if (scene.theme !== undefined && !VALID_THEMES.has(String(scene.theme))) {
+          errors.push({ path: `${scenePath}.theme`, message: `Invalid theme: ${String(scene.theme)}` });
+        }
+        if (scene.hideCaptionBar !== undefined && typeof scene.hideCaptionBar !== 'boolean') {
+          errors.push({ path: `${scenePath}.hideCaptionBar`, message: 'hideCaptionBar must be a boolean' });
+        }
         if (!isFiniteNumber(scene.duration) || scene.duration <= 0) {
           errors.push({ path: `${scenePath}.duration`, message: 'duration must be > 0' });
         } else {
@@ -1022,6 +1279,12 @@ export function validateSceneDocument(input: unknown): ValidationResult {
   }
   if (!isFiniteNumber(input.seed)) {
     errors.push({ path: 'seed', message: 'seed must be a finite number' });
+  }
+  if (input.theme !== undefined && !VALID_THEMES.has(String(input.theme))) {
+    errors.push({ path: 'theme', message: `Invalid theme: ${String(input.theme)}` });
+  }
+  if (input.hideCaptionBar !== undefined && typeof input.hideCaptionBar !== 'boolean') {
+    errors.push({ path: 'hideCaptionBar', message: 'hideCaptionBar must be a boolean' });
   }
 
   if (input.camera !== undefined) {

@@ -7,16 +7,20 @@
 import type {
   EvaluatedBackgroundLayer,
   EvaluatedCalloutLayer,
+  EvaluatedCodeBlockLayer,
   EvaluatedContainerLayer,
   EvaluatedCounterLayer,
   EvaluatedFxLayer,
   EvaluatedFrame,
+  EvaluatedGaugeLayer,
   EvaluatedLayer,
+  EvaluatedMockupLayer,
   EvaluatedPlane25DLayer,
   EvaluatedRigLayer,
   EvaluatedShapeLayer,
   EvaluatedSolid25DLayer,
   EvaluatedSplitCompareLayer,
+  EvaluatedSpeechBubbleLayer,
   EvaluatedTextLayer,
 } from './evaluate';
 import { resolveCanvasFontString } from './fonts';
@@ -25,6 +29,8 @@ import { applyEasing, clamp, hash01, lerp } from './math';
 import { projectConvexSolid, projectTiltedPlane, shadeHexColor } from './projector25d';
 import { solveStickRig } from './rig';
 import { layoutMultilineText } from './textLayout';
+import { tokenizeCode } from './codeTokenizer';
+import { getThemeTokens } from './themes';
 
 export type AnyCanvas2DContext =
   | CanvasRenderingContext2D
@@ -56,6 +62,38 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function gradientStyle(
+  ctx: AnyCanvas2DContext,
+  gradient: NonNullable<EvaluatedLayer['fillGradient']>,
+  width: number,
+  height: number,
+): CanvasGradient {
+  const cx = 0;
+  const cy = 0;
+  let result: CanvasGradient;
+  if (gradient.type === 'radial') {
+    result = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(width, height) * 0.72);
+  } else {
+    const angle = ((gradient.angle ?? 0) * Math.PI) / 180;
+    const half = Math.hypot(width, height) * 0.5;
+    const dx = Math.cos(angle) * half;
+    const dy = Math.sin(angle) * half;
+    result = ctx.createLinearGradient(-dx, -dy, dx, dy);
+  }
+  for (const stop of gradient.stops) result.addColorStop(stop.offset, stop.color);
+  return result;
+}
+
+function layerFill(
+  ctx: AnyCanvas2DContext,
+  layer: EvaluatedLayer,
+  fallback: string,
+  width: number,
+  height: number,
+): string | CanvasGradient {
+  return layer.fillGradient ? gradientStyle(ctx, layer.fillGradient, width, height) : fallback;
+}
+
 function drawBackgroundLayer(
   ctx: AnyCanvas2DContext,
   layer: EvaluatedBackgroundLayer,
@@ -66,7 +104,7 @@ function drawBackgroundLayer(
   ctx.save();
   ctx.globalAlpha = layer.transform.opacity;
 
-  if (layer.style === 'solid' || layer.colors.length === 1) {
+  if (layer.style === 'solid' || layer.colors.length === 1 || !['linearGradient', 'radialGradient'].includes(layer.style)) {
     ctx.fillStyle = layer.colors[0] ?? '#09090B';
     ctx.fillRect(0, 0, width, height);
   } else if (layer.style === 'linearGradient') {
@@ -101,6 +139,66 @@ function drawBackgroundLayer(
     });
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
+  }
+
+  if (layer.style === 'paper_grid' || layer.style === 'dot_matrix') {
+    const spacing = Math.max(12, Math.min(width, height) * 0.035);
+    ctx.fillStyle = layer.colors[1] ?? 'rgba(80,70,55,0.2)';
+    ctx.strokeStyle = ctx.fillStyle;
+    if (layer.style === 'paper_grid') {
+      ctx.lineWidth = Math.max(1, spacing * 0.025);
+      ctx.beginPath();
+      for (let x = spacing; x < width; x += spacing) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+      }
+      for (let y = spacing; y < height; y += spacing) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      ctx.stroke();
+    } else {
+      const radius = Math.max(1, spacing * 0.07);
+      for (let x = spacing * 0.5; x < width; x += spacing) {
+        for (let y = spacing * 0.5; y < height; y += spacing) {
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  } else if (layer.style === 'speed_lines') {
+    const cx = width * 0.5;
+    const cy = height * 0.46;
+    const span = Math.hypot(width, height) * 0.82;
+    const seed = layer.seed ?? 0;
+    ctx.strokeStyle = layer.colors[1] ?? 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = Math.max(1, Math.min(width, height) * 0.0014);
+    for (let i = 0; i < 72; i++) {
+      const angle = (i / 72) * Math.PI * 2 + (hash01(seed, i) - 0.5) * 0.035;
+      const inner = span * (0.08 + hash01(seed ^ 0x31a5, i) * 0.2);
+      const outer = span * (0.48 + hash01(seed ^ 0x7841, i) * 0.42);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
+      ctx.lineTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
+      ctx.stroke();
+    }
+  } else if (layer.style === 'gradient_mesh') {
+    const palette = layer.colors.length ? layer.colors : ['#111827', '#2563EB', '#9333EA'];
+    const radius = Math.max(width, height) * 0.72;
+    const seed = layer.seed ?? 0;
+    for (let i = 0; i < Math.min(7, palette.length + 2); i++) {
+      const x = width * (0.12 + hash01(seed ^ 0x95ab, i) * 0.76);
+      const y = height * (0.12 + hash01(seed ^ 0x7d13, i) * 0.76);
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      glow.addColorStop(0, palette[i % palette.length]);
+      glow.addColorStop(0.52, palette[(i + 1) % palette.length]);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = layer.transform.opacity * 0.32;
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalAlpha = layer.transform.opacity;
+    }
   }
 
   if (layer.grid?.enabled && (profile.enableDetailGrid || layer.grid.spacing >= 72)) {
@@ -192,7 +290,7 @@ function drawShapeLayer(
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.stroke();
-    ctx.setLineDash(progress >= 0.999 ? layer.dash ?? [] : []);
+    ctx.setLineDash(progress >= 0.999 ? layer.dash ?? layer.strokeDash ?? [] : []);
     ctx.lineDashOffset = progress >= 0.999 ? -layer.dashOffset : 0;
   };
   const drawPulses = () => {
@@ -236,8 +334,8 @@ function drawShapeLayer(
         layer.height,
         layer.cornerRadius,
       );
-      if (layer.fill) {
-        ctx.fillStyle = layer.fill;
+      if (layer.fill || layer.fillGradient) {
+        ctx.fillStyle = layerFill(ctx, layer, layer.fill ?? '#FFFFFF', layer.width, layer.height);
         ctx.fill();
       }
       if (layer.stroke) {
@@ -251,8 +349,8 @@ function drawShapeLayer(
     case 'ring': {
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(1, layer.radius), 0, Math.PI * 2);
-      if (layer.shape === 'circle' && layer.fill) {
-        ctx.fillStyle = layer.fill;
+      if (layer.shape === 'circle' && (layer.fill || layer.fillGradient)) {
+        ctx.fillStyle = layerFill(ctx, layer, layer.fill ?? '#FFFFFF', layer.radius * 2, layer.radius * 2);
         ctx.fill();
       }
       if (layer.stroke) {
@@ -274,8 +372,8 @@ function drawShapeLayer(
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
-      if (layer.fill) {
-        ctx.fillStyle = layer.fill;
+      if (layer.fill || layer.fillGradient) {
+        ctx.fillStyle = layerFill(ctx, layer, layer.fill ?? '#FFFFFF', layer.radius * 2, layer.radius * 2);
         ctx.fill();
       }
       if (layer.stroke) {
@@ -327,6 +425,26 @@ function drawShapeLayer(
     case 'wave': {
       const w = layer.wave;
       if (!w) break;
+      const waveMode = w.mode ?? 'sine';
+      if (waveMode === 'bars' || waveMode === 'pulse') {
+        const bars = Math.max(1, Math.min(256, Math.round(w.barCount ?? 32)));
+        const barWidth = w.length / bars;
+        ctx.fillStyle = layerFill(ctx, layer, layer.stroke ?? '#38BDF8', w.length, w.amplitude * 2);
+        ctx.globalAlpha *= w.fillOpacity ?? 0.22;
+        for (let i = 0; i < bars; i++) {
+          const phase = (i / Math.max(1, bars - 1)) * Math.PI * 2 * w.cycles + w.phase;
+          const pulse = Math.abs(Math.sin(phase));
+          const barHeight = Math.max(1, w.amplitude * (waveMode === 'pulse' ? 0.18 + pulse * 0.82 : 0.16 + pulse * 0.84));
+          const x = -w.length * 0.5 + (i + 0.5) * barWidth;
+          drawRoundedRectPath(ctx, x - barWidth * 0.32, -barHeight * 0.5, barWidth * 0.64, barHeight, barWidth * 0.2);
+          ctx.fill();
+          if (w.mirror ?? false) {
+            drawRoundedRectPath(ctx, x - barWidth * 0.32, barHeight * 0.5, barWidth * 0.64, barHeight, barWidth * 0.2);
+            ctx.fill();
+          }
+        }
+        break;
+      }
       const count = Math.max(18, Math.round(w.samples * profile.waveDetailScale));
       const halfLen = w.length * 0.5;
       ctx.beginPath();
@@ -344,11 +462,37 @@ function drawShapeLayer(
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
+      if (waveMode === 'area') {
+        ctx.lineTo(halfLen, 0);
+        ctx.lineTo(-halfLen, 0);
+        ctx.closePath();
+        ctx.fillStyle = layerFill(ctx, layer, layer.stroke ?? '#38BDF8', w.length, w.amplitude * 2);
+        ctx.globalAlpha *= w.fillOpacity ?? 0.22;
+        ctx.fill();
+        ctx.globalAlpha = layer.transform.opacity;
+      }
       ctx.strokeStyle = layer.stroke ?? '#38BDF8';
       ctx.lineWidth = layer.lineWidth;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.stroke();
+      if (w.mirror ?? false) {
+        ctx.save();
+        ctx.scale(1, -1);
+        ctx.beginPath();
+        for (let i = 0; i <= count; i++) {
+          const u = i / count;
+          const x = -halfLen + u * w.length;
+          const env = Math.sin(u * Math.PI);
+          let y = Math.sin(u * Math.PI * 2 * w.cycles + w.phase) * w.amplitude * env;
+          if (w.harmonics > 1) y += Math.sin(u * Math.PI * 4 * w.cycles - w.phase * 1.4) * (w.amplitude * 0.34) * env;
+          if (w.harmonics > 2) y += Math.cos(u * Math.PI * 6 * w.cycles + w.phase * 2.1) * (w.amplitude * 0.16) * env;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
       break;
     }
     case 'orbit': {
@@ -458,6 +602,324 @@ function drawTextLayer(
     ctx.restore();
   }
 
+  ctx.restore();
+}
+
+function drawBidiText(
+  ctx: AnyCanvas2DContext,
+  text: string,
+  boxWidth: number,
+  fontSize: number,
+  color: string,
+  revealAtLine: (lineIndex: number, lineCount: number) => number = () => 1,
+  lineHeight = 1.25,
+): void {
+  const layout = layoutMultilineText(
+    { text, maxWidth: boxWidth, fontSize, lineHeightMultiplier: lineHeight, align: 'center', direction: 'auto', revealAtLine },
+    { measureWidth: (value) => ctx.measureText(value).width },
+  );
+  ctx.fillStyle = color;
+  for (const line of layout.lines) {
+    if (line.revealProgress <= 0.002) continue;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(line.clipRect.x - boxWidth * 0.5, line.clipRect.y - layout.totalHeight * 0.5, line.clipRect.width, line.clipRect.height);
+    ctx.clip();
+    if ('direction' in ctx) (ctx as CanvasRenderingContext2D).direction = line.direction;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(line.text, line.x - boxWidth * 0.5, line.baselineY - layout.totalHeight * 0.5);
+    ctx.restore();
+  }
+}
+
+function drawMockupLayer(ctx: AnyCanvas2DContext, layer: EvaluatedMockupLayer): void {
+  const left = -layer.width * 0.5;
+  const top = -layer.height * 0.5;
+  const radius = Math.min(layer.cornerRadius, layer.width * 0.15, layer.height * 0.15);
+  const chromeHeight = layer.device === 'phone' ? layer.height * 0.075 : layer.height * 0.12;
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+
+  drawRoundedRectPath(ctx, left, top, layer.width, layer.height, layer.device === 'phone' ? radius * 1.5 : radius);
+  ctx.fillStyle = layer.borderColor;
+  ctx.fill();
+  ctx.strokeStyle = layer.borderColor;
+  ctx.lineWidth = Math.max(1, Math.min(layer.width, layer.height) * 0.006);
+  ctx.stroke();
+  const inset = Math.max(2, Math.min(layer.width, layer.height) * (layer.device === 'phone' ? 0.025 : 0.012));
+  const innerX = left + inset;
+  const innerY = top + inset;
+  const innerW = layer.width - inset * 2;
+  const innerH = layer.height - inset * 2;
+  drawRoundedRectPath(ctx, innerX, innerY, innerW, innerH, Math.max(0, radius - inset));
+  ctx.fillStyle = layerFill(ctx, layer, layer.screenColor, innerW, innerH);
+  ctx.fill();
+
+  if (layer.device === 'phone') {
+    ctx.fillStyle = layer.chromeColor;
+    ctx.fillRect(innerX, innerY, innerW, chromeHeight);
+    ctx.beginPath();
+    ctx.arc(0, innerY + chromeHeight * 0.48, chromeHeight * 0.09, 0, Math.PI * 2);
+    ctx.fillStyle = layer.borderColor;
+    ctx.fill();
+  } else if (layer.device !== 'card') {
+    drawRoundedRectPath(ctx, innerX, innerY, innerW, chromeHeight, Math.max(0, radius - inset));
+    ctx.fillStyle = layer.chromeColor;
+    ctx.fill();
+    const dotR = Math.max(2, chromeHeight * 0.075);
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(innerX + chromeHeight * 0.24 + i * dotR * 3, innerY + chromeHeight * 0.5, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = ['#FB7185', '#FBBF24', '#34D399'][i];
+      ctx.fill();
+    }
+    if (layer.title || layer.url) {
+      ctx.save();
+      const titleX = innerX + chromeHeight * 1.2;
+      const titleW = innerW - chromeHeight * 1.3;
+      ctx.beginPath();
+      ctx.rect(titleX, innerY, titleW, chromeHeight);
+      ctx.clip();
+      ctx.font = resolveCanvasFontString('Inter', Math.max(10, chromeHeight * 0.32), 600);
+      ctx.translate(titleX + titleW * 0.5, innerY + chromeHeight * 0.64);
+      drawBidiText(ctx, layer.title ?? layer.url ?? '', titleW, Math.max(10, chromeHeight * 0.32), '#E5E7EB');
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function drawCodeBlockLayer(ctx: AnyCanvas2DContext, layer: EvaluatedCodeBlockLayer): void {
+  const left = -layer.width * 0.5;
+  const top = -layer.height * 0.5;
+  const inset = Math.max(8, Math.min(layer.width, layer.height) * 0.035);
+  const fontSize = Math.max(9, Math.min(24, layer.width * 0.032));
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+
+  drawRoundedRectPath(ctx, left, top, layer.width, layer.height, Math.min(18, inset));
+  ctx.fillStyle = layerFill(ctx, layer, '#10141C', layer.width, layer.height);
+  ctx.fill();
+  ctx.strokeStyle = '#445064';
+  ctx.lineWidth = Math.max(1, fontSize * 0.08);
+  ctx.stroke();
+  const headerHeight = fontSize * 1.9;
+  ctx.save();
+  drawRoundedRectPath(ctx, left, top, layer.width, layer.height, Math.min(18, inset));
+  ctx.clip();
+  ctx.fillStyle = '#202938';
+  ctx.fillRect(left, top, layer.width, headerHeight);
+  ctx.restore();
+  const languageSize = fontSize * 0.7;
+  ctx.font = resolveCanvasFontString('Inter', languageSize, 600);
+  ctx.save();
+  ctx.translate(left + inset + fontSize, top + headerHeight * 0.54);
+  drawBidiText(ctx, layer.language, fontSize * 2, languageSize, '#FB7185');
+  ctx.restore();
+
+  const lineHeight = fontSize * 1.48;
+  const startY = top + headerHeight + inset + fontSize;
+  const maxLines = Math.max(1, Math.floor((layer.height - headerHeight - inset * 2) / lineHeight));
+  const lineNoWidth = layer.lineNumbers ? fontSize * 2.3 : 0;
+  const contentWidth = Math.max(16, layer.width - inset * 2 - lineNoWidth);
+  const highlighted = new Set(layer.highlightLines);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left + inset, top + headerHeight, layer.width - inset * 2, layer.height - headerHeight - inset);
+  ctx.clip();
+  ctx.font = resolveCanvasFontString('Space Grotesk', fontSize, 400);
+  let row = 0;
+  const sourceLines = layer.code.split(/\r?\n/);
+  for (let sourceIndex = 0; sourceIndex < sourceLines.length && row < maxLines; sourceIndex++) {
+    const wrapped = layoutMultilineText(
+      {
+        text: sourceLines[sourceIndex],
+        maxWidth: contentWidth,
+        fontSize,
+        lineHeightMultiplier: 1.48,
+        align: 'left',
+        direction: 'ltr',
+        revealAtLine: layer.revealProgress,
+      },
+      { measureWidth: (text) => ctx.measureText(text).width },
+    );
+    for (let wrappedIndex = 0; wrappedIndex < wrapped.lines.length && row < maxLines; wrappedIndex++) {
+      const line = wrapped.lines[wrappedIndex];
+      const y = startY + row * lineHeight;
+      if (highlighted.has(sourceIndex + 1)) {
+        ctx.fillStyle = 'rgba(56,189,248,0.12)';
+        ctx.fillRect(left + inset, y - lineHeight * 0.78, layer.width - inset * 2, lineHeight);
+      }
+      if (layer.lineNumbers && wrappedIndex === 0) {
+        ctx.fillStyle = '#78859A';
+        ctx.textAlign = 'right';
+        ctx.fillText(String(sourceIndex + 1), left + inset + lineNoWidth - fontSize * 0.35, y);
+      }
+      let x = left + inset + lineNoWidth + line.x;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        left + inset + lineNoWidth + line.clipRect.x,
+        y - fontSize * 0.86 + line.clipRect.y,
+        line.clipRect.width,
+        line.clipRect.height,
+      );
+      ctx.clip();
+      if ('direction' in ctx) (ctx as CanvasRenderingContext2D).direction = line.direction;
+      ctx.textAlign = 'left';
+      for (const token of tokenizeCode(line.text, layer.language)) {
+        ctx.fillStyle = token.kind === 'keyword' ? '#C4B5FD'
+          : token.kind === 'string' ? '#86EFAC'
+            : token.kind === 'number' ? '#FCA5A5'
+              : token.kind === 'comment' ? '#8492A6'
+                : token.kind === 'punctuation' ? '#FCD34D' : '#E5E7EB';
+        ctx.fillText(token.text, x, y);
+        x += ctx.measureText(token.text).width;
+      }
+      ctx.restore();
+      row++;
+    }
+  }
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawSpeechBubbleLayer(ctx: AnyCanvas2DContext, layer: EvaluatedSpeechBubbleLayer): void {
+  const halfW = layer.width * 0.5;
+  const halfH = layer.height * 0.5;
+  const tail = Math.min(layer.width, layer.height) * 0.12;
+  const direction = layer.tailDirection;
+  const tailEnabled = direction !== 'none' && layer.style !== 'thought';
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+
+  if (layer.style === 'shout') {
+    ctx.beginPath();
+    const points = 20;
+    for (let i = 0; i < points; i++) {
+      const angle = (i / points) * Math.PI * 2 - Math.PI * 0.5;
+      const radius = i % 2 === 0 ? 1 : 0.88;
+      const x = Math.cos(angle) * halfW * radius;
+      const y = Math.sin(angle) * halfH * radius;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  } else {
+    drawRoundedRectPath(ctx, -halfW, -halfH, layer.width, layer.height, layer.style === 'manga' ? layer.height * 0.08 : layer.height * 0.2);
+  }
+  ctx.fillStyle = layerFill(ctx, layer, layer.fill, layer.width, layer.height);
+  ctx.fill();
+  ctx.strokeStyle = layer.stroke;
+  ctx.lineWidth = Math.max(2, Math.min(layer.width, layer.height) * 0.012);
+  ctx.lineJoin = layer.style === 'manga' ? 'miter' : 'round';
+  ctx.stroke();
+  if (tailEnabled) {
+    ctx.beginPath();
+    if (direction === 'bottom-left' || direction === 'bottom-right') {
+      const x = direction === 'bottom-left' ? -halfW * 0.52 : halfW * 0.52;
+      ctx.moveTo(x - tail * 0.45, halfH - 2);
+      ctx.lineTo(x, halfH + tail);
+      ctx.lineTo(x + tail * 0.7, halfH - 2);
+    } else if (direction === 'top-left' || direction === 'top-right') {
+      const x = direction === 'top-left' ? -halfW * 0.52 : halfW * 0.52;
+      ctx.moveTo(x - tail * 0.45, -halfH + 2);
+      ctx.lineTo(x, -halfH - tail);
+      ctx.lineTo(x + tail * 0.7, -halfH + 2);
+    } else {
+      const y = direction === 'left' ? -halfH * 0.3 : halfH * 0.3;
+      const side = direction === 'left' ? -1 : 1;
+      ctx.moveTo(side * (halfW - 2), y - tail * 0.45);
+      ctx.lineTo(side * (halfW + tail), y);
+      ctx.lineTo(side * (halfW - 2), y + tail * 0.7);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  if (layer.style === 'thought') {
+    ctx.fillStyle = layer.fill;
+    ctx.beginPath();
+    ctx.arc(-halfW * 0.54, halfH + tail * 0.55, tail * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-halfW * 0.68, halfH + tail * 0.95, tail * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const fontSize = Math.max(12, Math.min(36, layer.height * 0.16));
+  ctx.font = resolveCanvasFontString('Inter', fontSize, 600);
+  drawBidiText(
+    ctx,
+    layer.text,
+    layer.width * 0.78,
+    fontSize,
+    layer.textColor,
+    (lineIndex, lineCount) => clamp(layer.revealProgress * lineCount - lineIndex, 0, 1),
+  );
+  ctx.restore();
+}
+
+function drawGaugeLayer(ctx: AnyCanvas2DContext, layer: EvaluatedGaugeLayer): void {
+  const ratio = clamp((layer.value - layer.min) / Math.max(1e-8, layer.max - layer.min), 0, 1);
+  const threshold = layer.thresholds
+    .filter((entry) => entry.at <= layer.value)
+    .sort((a, b) => a.at - b.at)
+    .at(-1);
+  const fill = threshold?.color ?? layer.fillColor;
+  ctx.save();
+  ctx.globalAlpha = layer.transform.opacity;
+  ctx.translate(layer.transform.x, layer.transform.y);
+  ctx.rotate(layer.transform.rotation);
+  ctx.scale(layer.transform.scaleX, layer.transform.scaleY);
+  if (layer.variant === 'bar') {
+    const height = Math.min(layer.height * 0.32, Math.max(8, layer.height * 0.25));
+    drawRoundedRectPath(ctx, -layer.width * 0.5, -height * 0.5, layer.width, height, height * 0.5);
+    ctx.fillStyle = layer.trackColor;
+    ctx.fill();
+    drawRoundedRectPath(ctx, -layer.width * 0.5, -height * 0.5, Math.max(height, layer.width * ratio), height, height * 0.5);
+    ctx.fillStyle = layerFill(ctx, layer, fill, layer.width, height);
+    ctx.fill();
+  } else {
+    const radius = Math.min(layer.width, layer.height) * (layer.variant === 'ring' ? 0.42 : 0.45);
+    const start = layer.variant === 'ring' ? -Math.PI * 0.5 : Math.PI * 0.75;
+    const span = layer.variant === 'ring' ? Math.PI * 2 : Math.PI * 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, start, start + span);
+    ctx.strokeStyle = layer.trackColor;
+    ctx.lineWidth = Math.max(6, radius * 0.12);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, start, start + span * ratio);
+    ctx.strokeStyle = fill;
+    ctx.stroke();
+  }
+  const valueSize = Math.max(14, Math.min(30, layer.height * 0.2));
+  ctx.font = resolveCanvasFontString('Space Grotesk', valueSize, 700);
+  ctx.fillStyle = '#F4F4F5';
+  ctx.save();
+  ctx.translate(0, layer.label ? -layer.height * 0.04 : 0);
+  drawBidiText(ctx, `${Number(layer.value.toFixed(1))}${layer.unit ?? ''}`, layer.width * 0.78, valueSize, '#F4F4F5');
+  ctx.restore();
+  if (layer.label) {
+    const labelSize = Math.max(10, Math.min(18, layer.height * 0.12));
+    ctx.font = resolveCanvasFontString('Inter', labelSize, 600);
+    ctx.save();
+    ctx.translate(0, layer.height * 0.2);
+    drawBidiText(ctx, layer.label, layer.width * 0.78, labelSize, '#A1A1AA');
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -1069,6 +1531,19 @@ function drawLayer(
   frame: EvaluatedFrame,
   profile: RenderProfile,
 ): void {
+  ctx.save();
+  if (layer.shadow && profile.enableShadows) {
+    ctx.shadowColor = layer.shadow.color ?? 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = layer.shadow.blur;
+    ctx.shadowOffsetX = layer.shadow.offsetX;
+    ctx.shadowOffsetY = layer.shadow.offsetY;
+  } else {
+    ctx.shadowColor = 'rgba(0,0,0,0)';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+  }
+  if (layer.strokeDash) ctx.setLineDash(layer.strokeDash);
   switch (layer.type) {
     case 'group':
     case 'stack':
@@ -1104,7 +1579,21 @@ function drawLayer(
     case 'fx':
       drawFxLayer(ctx, layer, layer.sceneTime);
       break;
+    case 'mockup':
+      drawMockupLayer(ctx, layer);
+      break;
+    case 'code_block':
+      drawCodeBlockLayer(ctx, layer);
+      break;
+    case 'speech_bubble':
+      drawSpeechBubbleLayer(ctx, layer);
+      break;
+    case 'gauge':
+      drawGaugeLayer(ctx, layer);
+      break;
   }
+  ctx.setLineDash([]);
+  ctx.restore();
 }
 
 /**
@@ -1131,6 +1620,10 @@ function drawSingleFrame(
   const scaleX = targetWidth / frame.width;
   const scaleY = targetHeight / frame.height;
   ctx.scale(scaleX, scaleY);
+  if (clear && frame.theme) {
+    ctx.fillStyle = getThemeTokens(frame.theme).color;
+    ctx.fillRect(0, 0, frame.width, frame.height);
+  }
 
   // Backgrounds default to screen-locked; an explicit parallax factor adds a camera-following layer.
   const bgLayers: EvaluatedLayer[] = [];

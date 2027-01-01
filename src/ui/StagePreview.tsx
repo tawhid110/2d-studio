@@ -1,4 +1,4 @@
-import { Pause, Play, RotateCcw } from 'lucide-react';
+import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { evalSceneAt, getDocumentDuration } from '../core/evaluate';
@@ -6,6 +6,7 @@ import { FrameGovernor, type GovernorMode, type GovernorTelemetry } from '../cor
 import { ResourceLedger, estimateCanvasBytes, type LedgerSnapshot } from '../core/ledger';
 import { drawEvaluatedFrame } from '../core/render';
 import type { SceneDocument } from '../core/schema';
+import { SfxPreview } from './sfxPreview';
 
 export interface StagePreviewProps {
   doc: SceneDocument;
@@ -30,8 +31,11 @@ export function StagePreview({
   const previousSceneRef = useRef<SceneDocument | undefined>(previousScene);
   const onTelemetryRef = useRef(onTelemetry);
   const ledgerRef = useRef(ledger);
+  const sfxPreviewRef = useRef<SfxPreview | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [audioError, setAudioError] = useState('');
   const isPlayingRef = useRef(true);
 
   const timeRef = useRef(0);
@@ -48,6 +52,19 @@ export function StagePreview({
   useEffect(() => {
     governorRef.current.setMode(governorMode);
   }, [governorMode]);
+
+  useEffect(() => {
+    const preview = new SfxPreview(ledger);
+    sfxPreviewRef.current = preview;
+    return () => {
+      preview.dispose();
+      sfxPreviewRef.current = null;
+    };
+  }, [ledger]);
+
+  useEffect(() => {
+    sfxPreviewRef.current?.setDocument(doc);
+  }, [doc]);
 
   // Start newly selected scenes at frame zero so their transition-in can play.
   useEffect(() => {
@@ -119,6 +136,7 @@ export function StagePreview({
       if (isPlayingRef.current) {
         timeRef.current = (timeRef.current + deltaSec) % Math.max(0.1, getDocumentDuration(currentDoc));
       }
+      sfxPreviewRef.current?.sync(timeRef.current, isPlayingRef.current);
 
       const governor = governorRef.current;
       if (governor.shouldRenderFrame(nowMs)) {
@@ -162,18 +180,28 @@ export function StagePreview({
   }, [doc, fontsReady, previousScene]);
 
   const handleTogglePlay = () => {
+    if (!isPlaying) {
+      void sfxPreviewRef.current?.unlock().catch((error: unknown) => {
+        setAudioError(error instanceof Error ? error.message : String(error));
+      });
+    }
     setIsPlaying((prev) => !prev);
   };
 
   const handleRestart = () => {
     timeRef.current = 0;
+    sfxPreviewRef.current?.seek(0);
     setDisplayTime(0);
+    void sfxPreviewRef.current?.unlock().catch((error: unknown) => {
+      setAudioError(error instanceof Error ? error.message : String(error));
+    });
     setIsPlaying(true);
   };
 
   const handleScrub = (nextTime: number) => {
     const clamped = Math.max(0, Math.min(duration, nextTime));
     timeRef.current = clamped;
+    sfxPreviewRef.current?.seek(clamped);
     setDisplayTime(clamped);
     const canvas = canvasRef.current;
     if (canvas) {
@@ -187,6 +215,15 @@ export function StagePreview({
         );
       }
     }
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    setAudioError('');
+    void sfxPreviewRef.current?.setMuted(nextMuted).catch((error: unknown) => {
+      setAudioError(error instanceof Error ? error.message : String(error));
+    });
   };
 
   const isPortrait = doc.height > doc.width;
@@ -234,6 +271,16 @@ export function StagePreview({
 
           <button
             type="button"
+            onClick={handleToggleMute}
+            aria-label={isMuted ? 'Unmute audio preview' : 'Mute audio preview'}
+            aria-pressed={isMuted}
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
+          >
+            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
             onClick={handleRestart}
             aria-label="Restart timeline"
             className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
@@ -267,6 +314,7 @@ export function StagePreview({
           <span>{doc.width}×{doc.height}</span>
         </div>
       </div>
+      {audioError && <p role="alert" className="text-xs text-rose-300">{audioError}</p>}
     </section>
   );
 }

@@ -114,11 +114,13 @@ function sceneDocument(doc: SceneDocument, scene: SceneSegment | undefined): Sce
     duration: scene.duration,
     camera: scene.camera ?? doc.camera,
     transitionIn: scene.transitionIn,
+    theme: scene.theme ?? doc.theme,
+    hideCaptionBar: scene.hideCaptionBar ?? doc.hideCaptionBar,
     layers: [
       ...(background ? [background] : []),
       ...(scene.header ? [scene.header] : []),
       ...scene.layers,
-      ...(scene.caption ? [scene.caption] : []),
+      ...(scene.caption && !(scene.hideCaptionBar ?? doc.hideCaptionBar) ? [scene.caption] : []),
     ],
   };
 }
@@ -158,7 +160,7 @@ export function checkSceneLayout(doc: SceneDocument): LayoutDiagnostic[] {
     const layers = localDoc.layers ?? [];
     const safeZones = getNormalizedStageSafeZones(doc.width / doc.height > 1 ? '16:9' : '9:16');
     const samples = collectTimes(layers, scene.duration);
-    const captionSource = scene.caption;
+    const captionSource = (scene.hideCaptionBar ?? doc.hideCaptionBar) ? undefined : scene.caption;
     const headerSource = scene.header;
     for (const t of samples) {
       const stamp = `[scene "${scene.id}" @ t=${fmt(t)}s] `;

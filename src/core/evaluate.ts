@@ -9,16 +9,21 @@ import type {
   BackgroundLayerSpec,
   AnimatableNumber,
   CalloutLayerSpec,
+  CodeBlockLayerSpec,
   CounterLayerSpec,
   ConvexSolidKind,
   FxLayerSpec,
+  GaugeLayerSpec,
   GroupLayerSpec,
   LayerSpec,
+  LayerStyleProps,
+  MockupLayerSpec,
   Plane25DLayerSpec,
   RigLayerSpec,
   RigPropSpec,
   SceneDocument,
   SceneSegment,
+  SpeechBubbleLayerSpec,
   ShapeLayerSpec,
   StackLayerSpec,
   Solid25DLayerSpec,
@@ -29,10 +34,12 @@ import type {
   TextAlignMode,
   TextDirection,
   TextLayerSpec,
+  ThemeId,
 } from './schema';
 import type { RigJointAngles } from './rig';
 import { computeStackSlots } from './layoutEngine';
 import { projectConvexSolid, projectTiltedPlane } from './projector25d';
+import { getThemeTokens } from './themes';
 
 export interface EvaluatedTransform {
   x: number;
@@ -53,6 +60,7 @@ export interface EvaluatedBackgroundLayer {
   colors: string[];
   angleDeg: number;
   parallax: number;
+  seed?: number;
   grid?: {
     enabled: boolean;
     spacing: number;
@@ -79,6 +87,8 @@ export interface EvaluatedShapeLayer {
   stroke?: string;
   lineWidth: number;
   dash?: number[];
+  strokeDash?: number[];
+  fillGradient?: LayerStyleProps['fillGradient'];
   dashOffset: number;
   x2: number;
   y2: number;
@@ -89,6 +99,10 @@ export interface EvaluatedShapeLayer {
     phase: number;
     samples: number;
     harmonics: number;
+    mode?: NonNullable<NonNullable<ShapeLayerSpec['wave']>['mode']>;
+    barCount?: number;
+    fillOpacity?: number;
+    mirror?: boolean;
   };
   orbit?: {
     rx: number;
@@ -104,6 +118,80 @@ export interface EvaluatedShapeLayer {
   time: number;
   signalPulses?: ShapeLayerSpec['signalPulses'];
   path?: ShapeLayerSpec['path'];
+}
+
+export interface EvaluatedMockupLayer {
+  id: string;
+  type: 'mockup';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  width: number;
+  height: number;
+  device: NonNullable<MockupLayerSpec['device']>;
+  title?: string;
+  url?: string;
+  chromeColor: string;
+  screenColor: string;
+  borderColor: string;
+  cornerRadius: number;
+}
+
+export interface EvaluatedCodeBlockLayer {
+  id: string;
+  type: 'code_block';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  width: number;
+  height: number;
+  code: string;
+  language: NonNullable<CodeBlockLayerSpec['language']>;
+  highlightLines: number[];
+  lineNumbers: boolean;
+  revealProgress: number;
+}
+
+export interface EvaluatedSpeechBubbleLayer {
+  id: string;
+  type: 'speech_bubble';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  width: number;
+  height: number;
+  text: string;
+  style: NonNullable<SpeechBubbleLayerSpec['style']>;
+  tailDirection: NonNullable<SpeechBubbleLayerSpec['tailDirection']>;
+  fill: string;
+  stroke: string;
+  textColor: string;
+  revealProgress: number;
+}
+
+export interface EvaluatedGaugeLayer {
+  id: string;
+  type: 'gauge';
+  zIndex: number;
+  screenSpace: boolean;
+  transform: EvaluatedTransform;
+  width: number;
+  height: number;
+  variant: NonNullable<GaugeLayerSpec['variant']>;
+  value: number;
+  min: number;
+  max: number;
+  label?: string;
+  unit?: string;
+  trackColor: string;
+  fillColor: string;
+  thresholds: NonNullable<GaugeLayerSpec['thresholds']>;
+}
+
+export interface EvaluatedLayerStyle {
+  shadow?: { color?: string; blur: number; offsetX: number; offsetY: number };
+  strokeDash?: number[];
+  fillGradient?: LayerStyleProps['fillGradient'];
 }
 
 export interface EvaluatedTextLayer {
@@ -288,9 +376,13 @@ type EvaluatedLayerNode =
   | EvaluatedSplitCompareLayer
   | EvaluatedCounterLayer
   | EvaluatedCalloutLayer
-  | EvaluatedFxLayer;
+  | EvaluatedFxLayer
+  | EvaluatedMockupLayer
+  | EvaluatedCodeBlockLayer
+  | EvaluatedSpeechBubbleLayer
+  | EvaluatedGaugeLayer;
 
-export type EvaluatedLayer = EvaluatedLayerNode & { bounds?: EvaluatedBounds };
+export type EvaluatedLayer = EvaluatedLayerNode & EvaluatedLayerStyle & { bounds?: EvaluatedBounds };
 
 export interface EvaluatedCamera {
   x: number;
@@ -319,6 +411,7 @@ export interface EvaluatedFrame {
   frameIndex: number;
   sceneTime?: number;
   seed: number;
+  theme?: ThemeId;
   camera: EvaluatedCamera;
   layers: EvaluatedLayer[];
   transition?: EvaluatedTransition;
@@ -398,6 +491,11 @@ function normalizeGroupedChild(
       return { ...layer, transform };
     case 'splitCompare':
       return { ...layer, transform, width: layer.width * stageWidth, height: layer.height * stageHeight };
+    case 'mockup':
+    case 'code_block':
+    case 'speech_bubble':
+    case 'gauge':
+      return { ...layer, transform };
     case 'counter':
       return { ...layer, transform };
     case 'callout':
@@ -422,7 +520,7 @@ function normalizeGroupedChild(
   }
 }
 
-function evaluateLayer(
+function evaluateLayerInternal(
   layer: LayerSpec,
   t: number,
   docSeed: number,
@@ -528,6 +626,7 @@ function evaluateLayer(
         colors: [...bg.colors],
         angleDeg: bg.angleDeg ?? 180,
         parallax: bg.parallax ?? 0,
+        ...(['speed_lines', 'gradient_mesh'].includes(bg.style) ? { seed: docSeed } : {}),
         grid: bg.grid
           ? {
               enabled: bg.grid.enabled,
@@ -569,6 +668,10 @@ function evaluateLayer(
               phase: t * sh.wave.phaseSpeed,
               samples: sh.wave.samples ?? 96,
               harmonics: sh.wave.harmonics ?? 1,
+              ...(sh.wave.mode !== undefined ? { mode: sh.wave.mode } : {}),
+              ...(sh.wave.barCount !== undefined ? { barCount: sh.wave.barCount } : {}),
+              ...(sh.wave.fillOpacity !== undefined ? { fillOpacity: sh.wave.fillOpacity } : {}),
+              ...(sh.wave.mirror !== undefined ? { mirror: sh.wave.mirror } : {}),
             }
           : undefined,
         orbit: sh.orbit
@@ -786,9 +889,113 @@ function evaluateLayer(
         count: Math.max(1, Math.min(64, Math.round(fx.count ?? 8))),
       };
     }
+    case 'mockup': {
+      const mockup = layer as MockupLayerSpec;
+      return {
+        id: mockup.id,
+        type: 'mockup',
+        zIndex,
+        screenSpace: mockup.screenSpace ?? false,
+        transform,
+        width: mockup.width * stageWidth,
+        height: mockup.height * stageHeight,
+        device: mockup.device ?? 'card',
+        title: mockup.title,
+        url: mockup.url,
+        chromeColor: mockup.chromeColor ?? '#252A35',
+        screenColor: mockup.screenColor ?? '#10141C',
+        borderColor: mockup.borderColor ?? '#697386',
+        cornerRadius: (mockup.cornerRadius ?? 0.018) * Math.min(stageWidth, stageHeight),
+      };
+    }
+    case 'code_block': {
+      const code = layer as CodeBlockLayerSpec;
+      return {
+        id: code.id,
+        type: 'code_block',
+        zIndex,
+        screenSpace: code.screenSpace ?? false,
+        transform,
+        width: code.width * stageWidth,
+        height: code.height * stageHeight,
+        code: code.code,
+        language: code.language ?? 'plain',
+        highlightLines: code.highlightLines ? [...code.highlightLines] : [],
+        lineNumbers: code.lineNumbers ?? false,
+        revealProgress: clamp(evalAnimatable(code.revealProgress, t, 1), 0, 1),
+      };
+    }
+    case 'speech_bubble': {
+      const bubble = layer as SpeechBubbleLayerSpec;
+      return {
+        id: bubble.id,
+        type: 'speech_bubble',
+        zIndex,
+        screenSpace: bubble.screenSpace ?? false,
+        transform,
+        width: bubble.width * stageWidth,
+        height: bubble.height * stageHeight,
+        text: bubble.text,
+        style: bubble.style ?? 'round',
+        tailDirection: bubble.tailDirection ?? 'bottom-left',
+        fill: bubble.fill ?? '#FFFCF5',
+        stroke: bubble.stroke ?? '#18181B',
+        textColor: bubble.textColor ?? '#18181B',
+        revealProgress: clamp(evalAnimatable(bubble.revealProgress, t, 1), 0, 1),
+      };
+    }
+    case 'gauge': {
+      const gauge = layer as GaugeLayerSpec;
+      return {
+        id: gauge.id,
+        type: 'gauge',
+        zIndex,
+        screenSpace: gauge.screenSpace ?? false,
+        transform,
+        width: gauge.width * stageWidth,
+        height: gauge.height * stageHeight,
+        variant: gauge.variant ?? 'arc',
+        value: evalAnimatable(gauge.value, t, 0),
+        min: gauge.min ?? 0,
+        max: gauge.max ?? 100,
+        label: gauge.label,
+        unit: gauge.unit,
+        trackColor: gauge.trackColor ?? 'rgba(255,255,255,0.16)',
+        fillColor: gauge.fillColor ?? '#38BDF8',
+        thresholds: gauge.thresholds ? gauge.thresholds.map((threshold) => ({ ...threshold })) : [],
+      };
+    }
     default:
       throw new Error('Unsupported layer type');
   }
+}
+
+function evaluateLayer(
+  layer: LayerSpec,
+  t: number,
+  docSeed: number,
+  stageWidth: number,
+  stageHeight: number,
+  inheritedOpacity = 1,
+): EvaluatedLayer {
+  const evaluated = evaluateLayerInternal(layer, t, docSeed, stageWidth, stageHeight, inheritedOpacity);
+  const stageScale = Math.min(stageWidth, stageHeight);
+  if (layer.shadow) {
+    evaluated.shadow = {
+      ...layer.shadow,
+      blur: layer.shadow.blur * stageScale,
+      offsetX: (layer.shadow.offsetX ?? 0) * stageScale,
+      offsetY: (layer.shadow.offsetY ?? 0) * stageScale,
+    };
+  }
+  if (layer.strokeDash) evaluated.strokeDash = layer.strokeDash.map((value) => value * stageScale);
+  if (layer.fillGradient) {
+    evaluated.fillGradient = {
+      ...layer.fillGradient,
+      stops: layer.fillGradient.stops.map((stop) => ({ ...stop })),
+    };
+  }
+  return evaluated;
 }
 
 /**
@@ -907,6 +1114,10 @@ function localHull(layer: EvaluatedLayer, stageWidth: number, stageHeight: numbe
   } else if (layer.type === 'fx') {
     width = layer.radius * 2;
     height = layer.radius * 2;
+  } else if (layer.type === 'mockup' || layer.type === 'code_block' ||
+      layer.type === 'speech_bubble' || layer.type === 'gauge') {
+    width = layer.width;
+    height = layer.height;
   }
   return [
     { x: -width / 2, y: -height / 2 },
@@ -985,7 +1196,8 @@ function evalSingleSceneAt(
   const sourceLayers = doc.layers ?? [];
   for (let i = 0; i < sourceLayers.length; i++) {
     const layer = sourceLayers[i];
-    if (time < (layer.startTime ?? 0) || time > (layer.endTime ?? duration)) {
+    if (time < (layer.startTime ?? 0) || time > (layer.endTime ?? duration) ||
+        (doc.hideCaptionBar && layer.role === 'footer')) {
       continue;
     }
     const evaluated = evaluateLayer(layer, time, doc.seed, doc.width, doc.height);
@@ -1008,6 +1220,7 @@ function evalSingleSceneAt(
     time,
     frameIndex,
     seed: doc.seed,
+    ...(doc.theme !== undefined ? { theme: doc.theme } : {}),
     camera,
     layers: activeLayers,
   };
@@ -1040,6 +1253,10 @@ function evalSingleSceneAt(
 }
 
 function documentForScene(doc: SceneDocument, scene: SceneSegment): SceneDocument {
+  const theme = scene.theme ?? doc.theme;
+  const caption = scene.caption && theme
+    ? { ...scene.caption, backdropColor: scene.caption.backdropColor ?? getThemeTokens(theme).caption }
+    : scene.caption;
   const background = typeof scene.background === 'string'
     ? {
         id: `${scene.id}-background`,
@@ -1054,7 +1271,7 @@ function documentForScene(doc: SceneDocument, scene: SceneSegment): SceneDocumen
     ...(background ? [background] : []),
     ...(scene.header ? [scene.header] : []),
     ...scene.layers,
-    ...(scene.caption ? [scene.caption] : []),
+    ...(caption && !(scene.hideCaptionBar ?? doc.hideCaptionBar) ? [caption] : []),
   ];
   return {
     ...doc,
@@ -1063,6 +1280,8 @@ function documentForScene(doc: SceneDocument, scene: SceneSegment): SceneDocumen
     camera: scene.camera ?? doc.camera,
     transitionIn: scene.transitionIn,
     audioCues: scene.audioCues ?? [],
+    theme,
+    hideCaptionBar: scene.hideCaptionBar ?? doc.hideCaptionBar,
     layers,
     scenes: undefined,
   };

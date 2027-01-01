@@ -78,6 +78,30 @@ export function resolveHorizontalAlign(
   return align;
 }
 
+function graphemeClusters(text: string): string[] {
+  const codePoints = Array.from(text);
+  const clusters: string[] = [];
+  let regionalCount = 0;
+  for (let i = 0; i < codePoints.length; i++) {
+    const point = codePoints[i];
+    const code = point.codePointAt(0) ?? 0;
+    const isMark = /\p{Mark}/u.test(point);
+    const isVariation = code === 0xfe0e || code === 0xfe0f;
+    const isModifier = code >= 0x1f3fb && code <= 0x1f3ff;
+    const isRegional = code >= 0x1f1e6 && code <= 0x1f1ff;
+    const joinsPrevious = isMark || isVariation || isModifier || point === '\u200d' ||
+      clusters[clusters.length - 1]?.endsWith('\u200d') ||
+      (isRegional && regionalCount % 2 === 1);
+    if (joinsPrevious && clusters.length > 0) {
+      clusters[clusters.length - 1] += point;
+    } else {
+      clusters.push(point);
+    }
+    regionalCount = isRegional ? regionalCount + 1 : 0;
+  }
+  return clusters;
+}
+
 function wrapParagraph(
   paragraph: string,
   maxWidth: number,
@@ -94,7 +118,7 @@ function wrapParagraph(
 
   const pushOversizedWord = (word: string) => {
     let chunk = '';
-    for (const ch of Array.from(word)) {
+    for (const ch of graphemeClusters(word)) {
       const candidate = chunk + ch;
       if (chunk.length > 0 && measurer.measureWidth(candidate) > maxWidth) {
         lines.push(chunk);
