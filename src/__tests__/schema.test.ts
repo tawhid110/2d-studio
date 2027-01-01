@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
+import { evalSceneAt } from '../core/evaluate';
 import { SCENE_SCHEMA_VERSION, validateSceneDocument } from '../core/schema';
 import { createDemoKineticSkit, DEMO_KINETIC_SKIT } from '../demos/demoKineticSkit';
 import { createDemoTechExplain, DEMO_TECH_EXPLAIN } from '../demos/demoTechExplain';
 
 describe('SceneDocument schema validation', () => {
+  it('renders a visible headline on the first frame of both demo scenes', () => {
+    for (const doc of [DEMO_TECH_EXPLAIN, DEMO_KINETIC_SKIT]) {
+      const firstFrame = evalSceneAt(doc, 0);
+      const headline = firstFrame.layers.find((layer) => layer.type === 'text');
+
+      expect(headline?.type).toBe('text');
+      if (headline?.type === 'text') {
+        expect(headline.localTime).toBe(0);
+        expect(headline.revealStart).toBeLessThan(0);
+      }
+    }
+  });
+
   it('validates Demo A (9:16 and 16:9) and enforces ZERO stick/rig layers', () => {
     const res916 = validateSceneDocument(DEMO_TECH_EXPLAIN);
     expect(res916.ok).toBe(true);

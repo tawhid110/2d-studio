@@ -95,7 +95,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
         id: 'skit-headline',
         name: 'Skit Title',
         type: 'text',
-        startTime: 0.1,
+        startTime: 0,
         endTime: 10,
         zIndex: 12,
         text: 'Why Pure 2D Beats\nBloated 3D on Mobile',
@@ -107,7 +107,7 @@ export function createDemoKineticSkit(aspect: AspectPreset = '9:16'): SceneDocum
         lineHeight: 1.12,
         align: isLandscape ? 'left' : 'center',
         direction: 'ltr',
-        revealStart: 0.15,
+        revealStart: -0.5,
         revealDuration: 0.5,
         lineStagger: 0.12,
         transform: {
