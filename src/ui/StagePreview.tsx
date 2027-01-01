@@ -1,0 +1,260 @@
+import { Pause, Play, RotateCcw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+
+import { evalSceneAt } from '../core/evaluate';
+import { FrameGovernor, type GovernorMode, type GovernorTelemetry } from '../core/governor';
+import { ResourceLedger, estimateCanvasBytes, type LedgerSnapshot } from '../core/ledger';
+import { drawEvaluatedFrame } from '../core/render';
+import type { SceneDocument } from '../core/schema';
+
+export interface StagePreviewProps {
+  doc: SceneDocument;
+  governorMode: GovernorMode;
+  ledger: ResourceLedger;
+  fontsReady: boolean;
+  onTelemetry: (telemetry: GovernorTelemetry, ledgerSnapshot: LedgerSnapshot) => void;
+}
+
+export function StagePreview({
+  doc,
+  governorMode,
+  ledger,
+  fontsReady,
+  onTelemetry,
+}: StagePreviewProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const governorRef = useRef<FrameGovernor>(new FrameGovernor(governorMode));
+  const docRef = useRef<SceneDocument>(doc);
+  const onTelemetryRef = useRef(onTelemetry);
+  const ledgerRef = useRef(ledger);
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const isPlayingRef = useRef(true);
+
+  const timeRef = useRef(0);
+  const [displayTime, setDisplayTime] = useState(0);
+
+  docRef.current = doc;
+  onTelemetryRef.current = onTelemetry;
+  ledgerRef.current = ledger;
+  isPlayingRef.current = isPlaying;
+
+  // Sync governor mode changes without restarting the canvas loop
+  useEffect(() => {
+    governorRef.current.setMode(governorMode);
+  }, [governorMode]);
+
+  // Reset playhead gracefully if scene duration shrinks below current time
+  useEffect(() => {
+    if (timeRef.current > doc.duration) {
+      timeRef.current = 0;
+      setDisplayTime(0);
+    }
+  }, [doc.id, doc.duration]);
+
+  // Single persistent RAF loop (never torn down on HUD updates)
+  useEffect(() => {
+    let rafId = 0;
+    let lastClockMs = performance.now();
+    let lastHudPushMs = 0;
+    let lastTimeUiPushMs = 0;
+    let lastBackingKey = '';
+    const assets = {};
+
+    const renderAtCurrentTime = (forceDraw: boolean) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) return;
+
+      const currentDoc = docRef.current;
+      const governor = governorRef.current;
+      const profile = governor.getProfile();
+
+      const targetW = Math.max(128, Math.round(currentDoc.width * profile.resolutionScale));
+      const targetH = Math.max(128, Math.round(currentDoc.height * profile.resolutionScale));
+      const backingKey = `${targetW}x${targetH}`;
+
+      if (backingKey !== lastBackingKey || canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        lastBackingKey = backingKey;
+        ledgerRef.current.register(
+          'stage-preview-canvas',
+          'canvas',
+          estimateCanvasBytes(targetW, targetH, 2),
+          `Stage Preview ${targetW}×${targetH}`,
+        );
+      }
+
+      if (!forceDraw) return;
+
+      const t0 = performance.now();
+      const evaluated = evalSceneAt(currentDoc, timeRef.current);
+      drawEvaluatedFrame(ctx, evaluated, assets, profile);
+      const costMs = performance.now() - t0;
+      governor.recordFrameDuration(costMs);
+    };
+
+    // Draw initial frame immediately on mount
+    renderAtCurrentTime(true);
+
+    const tick = (nowMs: number) => {
+      const deltaSec = Math.min(0.1, Math.max(0, (nowMs - lastClockMs) / 1000));
+      lastClockMs = nowMs;
+
+      const currentDoc = docRef.current;
+      if (isPlayingRef.current) {
+        timeRef.current = (timeRef.current + deltaSec) % Math.max(0.1, currentDoc.duration);
+      }
+
+      const governor = governorRef.current;
+      if (governor.shouldRenderFrame(nowMs)) {
+        renderAtCurrentTime(true);
+      }
+
+      // Throttle React state updates cleanly (~10Hz playhead, ~4Hz HUD telemetry)
+      if (nowMs - lastTimeUiPushMs >= 100) {
+        lastTimeUiPushMs = nowMs;
+        setDisplayTime(timeRef.current);
+      }
+
+      if (nowMs - lastHudPushMs >= 250) {
+        lastHudPushMs = nowMs;
+        onTelemetryRef.current(
+          governor.getTelemetry(),
+          ledgerRef.current.getSnapshot(),
+        );
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ledgerRef.current.release('stage-preview-canvas');
+    };
+  }, []);
+
+  // Re-draw immediately when paused and fonts finish loading or doc edits arrive
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    const profile = governorRef.current.getProfile();
+    const evaluated = evalSceneAt(doc, timeRef.current);
+    drawEvaluatedFrame(ctx, evaluated, {}, profile);
+  }, [doc, fontsReady]);
+
+  const handleTogglePlay = () => {
+    setIsPlaying((prev) => !prev);
+  };
+
+  const handleRestart = () => {
+    timeRef.current = 0;
+    setDisplayTime(0);
+    setIsPlaying(true);
+  };
+
+  const handleScrub = (nextTime: number) => {
+    const clamped = Math.max(0, Math.min(doc.duration, nextTime));
+    timeRef.current = clamped;
+    setDisplayTime(clamped);
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        drawEvaluatedFrame(
+          ctx,
+          evalSceneAt(doc, clamped),
+          {},
+          governorRef.current.getProfile(),
+        );
+      }
+    }
+  };
+
+  const isPortrait = doc.height > doc.width;
+  const totalFrames = Math.round(doc.duration * doc.fps);
+  const currentFrame = Math.min(totalFrames, Math.round(displayTime * doc.fps));
+
+  return (
+    <section
+      aria-label="Motion Graphics Stage"
+      className="flex flex-col gap-3 w-full"
+    >
+      {/* Stage Canvas Viewport */}
+      <div className="relative flex items-center justify-center w-full rounded-xl bg-zinc-900/80 border border-zinc-800 p-3 sm:p-5 overflow-hidden">
+        <div
+          className="relative mx-auto overflow-hidden rounded-lg bg-zinc-950 ring-1 ring-white/10 shadow-2xl shadow-black/60"
+          style={{
+            aspectRatio: `${doc.width} / ${doc.height}`,
+            width: isPortrait ? 'min(100%, 340px)' : 'min(100%, 820px)',
+            maxHeight: isPortrait ? '60vh' : '54vh',
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            data-testid="stage-canvas"
+            data-scene-id={doc.id}
+            data-virtual-size={`${doc.width}x${doc.height}`}
+            aria-label={`${doc.title} preview canvas (${doc.width} by ${doc.height})`}
+            className="block w-full h-full object-contain"
+          />
+        </div>
+      </div>
+
+      {/* Transport & Timeline Scrubber Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl bg-zinc-900/70 border border-zinc-800 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            aria-label={isPlaying ? 'Pause playback' : 'Play animation'}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-amber-500 text-zinc-950 font-semibold text-sm hover:bg-amber-400 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+          >
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            <span>{isPlaying ? 'Pause' : 'Play'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRestart}
+            aria-label="Restart timeline"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700 hover:text-white transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 flex items-center gap-3 min-w-0">
+          <input
+            type="range"
+            aria-label="Timeline scrubber"
+            min={0}
+            max={doc.duration}
+            step={1 / doc.fps}
+            value={displayTime}
+            onChange={(e) => handleScrub(parseFloat(e.target.value))}
+            className="w-full h-2 accent-amber-500 bg-zinc-800 rounded-lg cursor-pointer"
+          />
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-3 text-xs font-mono tabular-nums text-zinc-400 shrink-0">
+          <span className="text-zinc-100">
+            {displayTime.toFixed(2)}s <span className="text-zinc-500">/ {doc.duration.toFixed(1)}s</span>
+          </span>
+          <span aria-hidden="true" className="text-zinc-700">·</span>
+          <span>
+            F {String(currentFrame).padStart(3, '0')}/{totalFrames}
+          </span>
+          <span aria-hidden="true" className="text-zinc-700">·</span>
+          <span>{doc.width}×{doc.height}</span>
+        </div>
+      </div>
+    </section>
+  );
+}

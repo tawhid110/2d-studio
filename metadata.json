@@ -1,0 +1,6 @@
+{
+  "name": "2D Forge",
+  "description": "Standalone, 100% local-first Pure-2D Canvas and 2.5D software-projected kinetic motion graphics studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
