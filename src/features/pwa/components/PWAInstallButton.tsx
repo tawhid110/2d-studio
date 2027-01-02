@@ -1,6 +1,7 @@
 import { Download, Share, X } from 'lucide-react';
 import { useState } from 'react';
 
+import { BRAND } from '../../../shared';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export function PWAInstallButton() {
@@ -25,7 +26,7 @@ export function PWAInstallButton() {
         type="button"
         data-testid="pwa-install-btn"
         onClick={handleClick}
-        aria-label="Install 2D Forge app"
+        aria-label={`Install ${BRAND.name} app`}
         className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
@@ -49,7 +50,7 @@ export function PWAInstallButton() {
                 id="ios-pwa-install-title"
                 className="font-display text-sm font-semibold text-zinc-50"
               >
-                Install 2D Forge on iOS
+                Install {BRAND.name} on iOS
               </h2>
               <button
                 type="button"
@@ -61,7 +62,7 @@ export function PWAInstallButton() {
               </button>
             </div>
             <p className="text-xs text-zinc-300 leading-relaxed mb-3">
-              Install 2D Forge to your Home Screen for full-screen offline editing and MP4 export:
+              Install {BRAND.name} to your Home Screen for full-screen offline editing and MP4 export:
             </p>
             <ol className="space-y-2 text-xs text-zinc-200">
               <li className="flex items-center gap-2">
@@ -86,7 +87,7 @@ export function PWAInstallButton() {
                   3
                 </span>
                 <span>
-                  Tap <strong>Add</strong> to launch 2D Forge like a native app.
+                  Tap <strong>Add</strong> to launch {BRAND.name} like a native app.
                 </span>
               </li>
             </ol>

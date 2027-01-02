@@ -463,19 +463,33 @@ function scaleAnimatable(spec: AnimatableNumber, scale: number, offset = 0): Ani
   return { ...spec, from: spec.from * scale + offset, to: spec.to * scale + offset };
 }
 
+interface ContainerContext {
+  width: number;
+  height: number;
+  centeredOrigin: boolean;
+}
+
 function normalizeGroupedChild(
   layer: LayerSpec,
-  stageWidth: number,
-  stageHeight: number,
+  boxWidth: number,
+  boxHeight: number,
+  centeredOrigin: boolean,
 ): LayerSpec {
   if (layer.type === 'group' || layer.type === 'stack') return layer;
-  const scale = (value: AnimatableNumber | undefined, axis: number) =>
+  const scaleSize = (value: AnimatableNumber | undefined, axis: number) =>
     value === undefined ? undefined : scaleAnimatable(value, axis);
+  const scalePos = (value: AnimatableNumber | undefined, axis: number) =>
+    value === undefined
+      ? undefined
+      : scaleAnimatable(value, axis, centeredOrigin ? -axis * 0.5 : 0);
+  const mapCoord = (value: number, axis: number) =>
+    centeredOrigin ? (value - 0.5) * axis : value * axis;
+  const minBox = Math.min(boxWidth, boxHeight);
   const transform = layer.transform
     ? {
         ...layer.transform,
-        x: scale(layer.transform.x, stageWidth),
-        y: scale(layer.transform.y, stageHeight),
+        x: scalePos(layer.transform.x, boxWidth),
+        y: scalePos(layer.transform.y, boxHeight),
       }
     : undefined;
   switch (layer.type) {
@@ -483,33 +497,33 @@ function normalizeGroupedChild(
       return {
         ...layer,
         transform,
-        width: scale(layer.width, stageWidth),
-        height: scale(layer.height, stageHeight),
-        radius: scale(layer.radius, Math.min(stageWidth, stageHeight)),
-        x2: scale(layer.x2, stageWidth),
-        y2: scale(layer.y2, stageHeight),
+        width: scaleSize(layer.width, boxWidth),
+        height: scaleSize(layer.height, boxHeight),
+        radius: scaleSize(layer.radius, minBox),
+        x2: scaleSize(layer.x2, boxWidth),
+        y2: scaleSize(layer.y2, boxHeight),
         wave: layer.wave ? {
           ...layer.wave,
-          length: layer.wave.length * stageWidth,
-          amplitude: scale(layer.wave.amplitude, stageHeight)!,
+          length: layer.wave.length * boxWidth,
+          amplitude: scaleSize(layer.wave.amplitude, boxHeight)!,
         } : undefined,
         orbit: layer.orbit ? {
           ...layer.orbit,
-          rx: layer.orbit.rx * stageWidth,
-          ry: layer.orbit.ry * stageHeight,
-          dotRadius: layer.orbit.dotRadius * Math.min(stageWidth, stageHeight),
+          rx: layer.orbit.rx * boxWidth,
+          ry: layer.orbit.ry * boxHeight,
+          dotRadius: layer.orbit.dotRadius * minBox,
         } : undefined,
       };
     case 'text':
-      return { ...layer, transform, maxWidth: layer.maxWidth * stageWidth };
+      return { ...layer, transform, maxWidth: layer.maxWidth * boxWidth };
     case 'plane25d':
-      return { ...layer, transform, width: layer.width * stageWidth, height: layer.height * stageHeight };
+      return { ...layer, transform, width: layer.width * boxWidth, height: layer.height * boxHeight };
     case 'solid25d':
-      return { ...layer, transform, size: scaleAnimatable(layer.size, Math.min(stageWidth, stageHeight)) };
+      return { ...layer, transform, size: scaleAnimatable(layer.size, minBox) };
     case 'rig':
       return { ...layer, transform };
     case 'splitCompare':
-      return { ...layer, transform, width: layer.width * stageWidth, height: layer.height * stageHeight };
+      return { ...layer, transform, width: layer.width * boxWidth, height: layer.height * boxHeight };
     case 'mockup':
     case 'code_block':
     case 'speech_bubble':
@@ -522,18 +536,18 @@ function normalizeGroupedChild(
       return {
         ...layer,
         transform,
-        targetX: layer.targetX * stageWidth,
-        targetY: layer.targetY * stageHeight,
-        labelX: layer.labelX * stageWidth,
-        labelY: layer.labelY * stageHeight,
+        targetX: mapCoord(layer.targetX, boxWidth),
+        targetY: mapCoord(layer.targetY, boxHeight),
+        labelX: mapCoord(layer.labelX, boxWidth),
+        labelY: mapCoord(layer.labelY, boxHeight),
       };
     case 'fx':
       return {
         ...layer,
         transform,
-        x: layer.x * stageWidth,
-        y: layer.y * stageHeight,
-        radius: layer.radius * Math.min(stageWidth, stageHeight),
+        x: mapCoord(layer.x, boxWidth),
+        y: mapCoord(layer.y, boxHeight),
+        radius: layer.radius * minBox,
       };
     default:
       throw new Error('Unsupported grouped layer type');
@@ -547,6 +561,7 @@ function evaluateLayerInternal(
   stageWidth: number,
   stageHeight: number,
   inheritedOpacity = 1,
+  containerCtx: ContainerContext = { width: stageWidth, height: stageHeight, centeredOrigin: false },
 ): EvaluatedLayer {
   if (layer.type === 'group' || layer.type === 'stack') {
     const container = layer as GroupLayerSpec | StackLayerSpec;
@@ -564,34 +579,47 @@ function evaluateLayerInternal(
         children: [],
       };
     }
+    const refW = containerCtx.width;
+    const refH = containerCtx.height;
+    const containerW = (layer.type === 'stack' ? layer.width : layer.width ?? 1) * refW;
+    const containerH = (layer.type === 'stack' ? layer.height : layer.height ?? 1) * refH;
     const stackSlots = layer.type === 'stack'
-      ? computeStackSlots(layer, stageWidth, stageHeight)
+      ? computeStackSlots(layer, refW, refH)
       : [];
+    const childContainerCtx: ContainerContext = layer.type === 'group'
+      ? { width: containerW, height: containerH, centeredOrigin: true }
+      : { width: refW, height: refH, centeredOrigin: false };
+    const nextOpacity = inheritedOpacity * (container.opacity === undefined ? 1 : evalAnimatable(container.opacity, t, 1));
     const childLayers = layer.children.map((child, index) => {
       const slot = stackSlots[index];
-      let prepared = normalizeGroupedChild(child, stageWidth, stageHeight);
+      let prepared = normalizeGroupedChild(
+        child,
+        childContainerCtx.width,
+        childContainerCtx.height,
+        childContainerCtx.centeredOrigin,
+      );
       const childTransform = 'transform' in child ? child.transform ?? {} : {};
       if (layer.type === 'stack' && slot) {
         const tx = 'transform' in prepared ? prepared.transform ?? {} : {};
         if (child.type === 'group') {
           prepared = {
             ...child,
-            x: scaleAnimatable(child.x, 1, slot.x / stageWidth),
-            y: scaleAnimatable(child.y, 1, slot.y / stageHeight),
+            x: scaleAnimatable(child.x, 1, slot.x / refW),
+            y: scaleAnimatable(child.y, 1, slot.y / refH),
           };
         } else if (child.type === 'stack') {
           prepared = {
             ...child,
-            x: child.x + slot.x / stageWidth,
-            y: child.y + slot.y / stageHeight,
+            x: child.x + slot.x / refW,
+            y: child.y + slot.y / refH,
           };
         } else {
           prepared = {
             ...prepared,
             transform: {
               ...tx,
-              x: scaleAnimatable(childTransform.x ?? 0, stageWidth, slot.x),
-              y: scaleAnimatable(childTransform.y ?? 0, stageHeight, slot.y),
+              x: scaleAnimatable(childTransform.x ?? 0, refW, slot.x),
+              y: scaleAnimatable(childTransform.y ?? 0, refH, slot.y),
             },
           } as LayerSpec;
         }
@@ -607,11 +635,21 @@ function evaluateLayerInternal(
       const childStart = child.startTime ?? 0;
       const childEnd = child.endTime ?? Number.POSITIVE_INFINITY;
       if (childLocalT < childStart || childLocalT > childEnd) return null;
-      return evaluateLayer(prepared, childLocalT, docSeed, stageWidth, stageHeight, inheritedOpacity * (container.opacity === undefined ? 1 : evalAnimatable(container.opacity, t, 1)));
+      return evaluateLayer(
+        prepared,
+        childLocalT,
+        docSeed,
+        stageWidth,
+        stageHeight,
+        nextOpacity,
+        childContainerCtx,
+      );
     }).filter((child): child is EvaluatedLayer => child !== null && child.transform.opacity > 0.001);
+    const rawX = layer.type === 'group' ? evalAnimatable(layer.x, t, containerCtx.centeredOrigin ? 0.5 : 0) : layer.x;
+    const rawY = layer.type === 'group' ? evalAnimatable(layer.y, t, containerCtx.centeredOrigin ? 0.5 : 0) : layer.y;
     const transform: EvaluatedTransform = {
-      x: (layer.type === 'group' ? evalAnimatable(layer.x, t, 0) : layer.x) * stageWidth,
-      y: (layer.type === 'group' ? evalAnimatable(layer.y, t, 0) : layer.y) * stageHeight,
+      x: containerCtx.centeredOrigin ? (rawX - 0.5) * refW : rawX * refW,
+      y: containerCtx.centeredOrigin ? (rawY - 0.5) * refH : rawY * refH,
       scaleX: layer.type === 'group' ? evalAnimatable(layer.scale, t, 1) : 1,
       scaleY: layer.type === 'group' ? evalAnimatable(layer.scale, t, 1) : 1,
       rotation: layer.type === 'group' ? (evalAnimatable(layer.rotation, t, 0) * Math.PI) / 180 : 0,
@@ -623,8 +661,8 @@ function evaluateLayerInternal(
       zIndex: layer.zIndex ?? 0,
       screenSpace: layer.screenSpace ?? false,
       transform,
-      width: (layer.type === 'stack' ? layer.width : layer.width ?? 1) * stageWidth,
-      height: (layer.type === 'stack' ? layer.height : layer.height ?? 1) * stageHeight,
+      width: containerW,
+      height: containerH,
       clip: container.clip ?? false,
       children: childLayers,
     };
@@ -918,15 +956,15 @@ function evaluateLayerInternal(
         zIndex,
         screenSpace: mockup.screenSpace ?? false,
         transform,
-        width: mockup.width * stageWidth,
-        height: mockup.height * stageHeight,
+        width: mockup.width * containerCtx.width,
+        height: mockup.height * containerCtx.height,
         device: mockup.device ?? 'card',
         title: mockup.title,
         url: mockup.url,
         chromeColor: mockup.chromeColor ?? '#252A35',
         screenColor: mockup.screenColor ?? '#10141C',
         borderColor: mockup.borderColor ?? '#697386',
-        cornerRadius: (mockup.cornerRadius ?? 0.018) * Math.min(stageWidth, stageHeight),
+        cornerRadius: (mockup.cornerRadius ?? 0.018) * Math.min(containerCtx.width, containerCtx.height),
       };
     }
     case 'code_block': {
@@ -937,8 +975,8 @@ function evaluateLayerInternal(
         zIndex,
         screenSpace: code.screenSpace ?? false,
         transform,
-        width: code.width * stageWidth,
-        height: code.height * stageHeight,
+        width: code.width * containerCtx.width,
+        height: code.height * containerCtx.height,
         code: code.code,
         language: code.language ?? 'plain',
         highlightLines: code.highlightLines ? [...code.highlightLines] : [],
@@ -954,8 +992,8 @@ function evaluateLayerInternal(
         zIndex,
         screenSpace: bubble.screenSpace ?? false,
         transform,
-        width: bubble.width * stageWidth,
-        height: bubble.height * stageHeight,
+        width: bubble.width * containerCtx.width,
+        height: bubble.height * containerCtx.height,
         text: bubble.text,
         style: bubble.style ?? 'round',
         tailDirection: bubble.tailDirection ?? 'bottom-left',
@@ -973,8 +1011,8 @@ function evaluateLayerInternal(
         zIndex,
         screenSpace: gauge.screenSpace ?? false,
         transform,
-        width: gauge.width * stageWidth,
-        height: gauge.height * stageHeight,
+        width: gauge.width * containerCtx.width,
+        height: gauge.height * containerCtx.height,
         variant: gauge.variant ?? 'arc',
         value: evalAnimatable(gauge.value, t, 0),
         min: gauge.min ?? 0,
@@ -995,10 +1033,10 @@ function evaluateLayerInternal(
         screenSpace: img.screenSpace ?? false,
         transform,
         assetId: img.assetId,
-        width: img.width * stageWidth,
-        height: img.height * stageHeight,
+        width: img.width * containerCtx.width,
+        height: img.height * containerCtx.height,
         fit: img.fit ?? 'contain',
-        cornerRadius: (img.cornerRadius ?? 0) * Math.min(stageWidth, stageHeight),
+        cornerRadius: (img.cornerRadius ?? 0) * Math.min(containerCtx.width, containerCtx.height),
       };
     }
     default:
@@ -1013,8 +1051,17 @@ function evaluateLayer(
   stageWidth: number,
   stageHeight: number,
   inheritedOpacity = 1,
+  containerCtx: ContainerContext = { width: stageWidth, height: stageHeight, centeredOrigin: false },
 ): EvaluatedLayer {
-  const evaluated = evaluateLayerInternal(layer, t, docSeed, stageWidth, stageHeight, inheritedOpacity);
+  const evaluated = evaluateLayerInternal(
+    layer,
+    t,
+    docSeed,
+    stageWidth,
+    stageHeight,
+    inheritedOpacity,
+    containerCtx,
+  );
   const stageScale = Math.min(stageWidth, stageHeight);
   if (layer.shadow) {
     evaluated.shadow = {
@@ -1118,10 +1165,16 @@ function localHull(layer: EvaluatedLayer, stageWidth: number, stageHeight: numbe
   let height = 0;
   if (layer.type === 'shape') {
     if (layer.shape === 'line' || layer.shape === 'arrow') {
+      const pad = layer.lineWidth;
       return [
-        { x: -layer.lineWidth, y: -layer.lineWidth },
-        { x: layer.x2 + layer.lineWidth, y: layer.y2 + layer.lineWidth },
-        { x: layer.x2 - layer.lineWidth, y: layer.y2 - layer.lineWidth },
+        { x: -pad, y: -pad },
+        { x: pad, y: -pad },
+        { x: pad, y: pad },
+        { x: -pad, y: pad },
+        { x: layer.x2 - pad, y: layer.y2 - pad },
+        { x: layer.x2 + pad, y: layer.y2 - pad },
+        { x: layer.x2 + pad, y: layer.y2 + pad },
+        { x: layer.x2 - pad, y: layer.y2 + pad },
       ];
     }
     if (layer.shape === 'wave') {

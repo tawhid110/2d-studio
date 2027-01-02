@@ -162,3 +162,22 @@ export const DSL_EASINGS: readonly EasingName[] = [
 export const DSL_ROLES = ['content', 'decoration', 'footer'] as const;
 
 export const DSL_IMAGE_FITS = ['contain', 'cover', 'fill'] as const;
+
+export const DSL_ENTER_PRESETS = [
+  'pop',
+  'slide_up',
+  'slide_down',
+  'slide_left',
+  'slide_right',
+  'fade',
+  'zoom',
+] as const;
+
+export type DslEnterPreset = (typeof DSL_ENTER_PRESETS)[number];
+
+export const DSL_EXIT_PRESETS = ['fade', 'pop', 'slide_down', 'slide_up'] as const;
+
+export type DslExitPreset = (typeof DSL_EXIT_PRESETS)[number];
+
+export { DSL_ICONS, type IconName } from '../core/icons';
+

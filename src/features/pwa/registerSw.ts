@@ -1,9 +1,29 @@
 /**
- * Registers the offline-first PWA Service Worker (`./sw.js`).
- * Uses a relative URL so installation works on both root domains and GitHub Pages subpaths.
+ * Registers the offline-capable PWA Service Worker (`./sw.js`) in production builds,
+ * and unregisters stale service workers in dev mode so preview reloads always show fresh code.
  */
 export function registerServiceWorker(): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+
+  if (import.meta.env.DEV) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) =>
+        Promise.all(registrations.map((registration) => registration.unregister())),
+      )
+      .catch((error: unknown) => {
+        console.warn('[pwa:registerServiceWorker] Dev SW cleanup skipped:', error);
+      });
+    if ('caches' in window) {
+      void caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .catch((error: unknown) => {
+          console.warn('[pwa:registerServiceWorker] Dev cache cleanup skipped:', error);
+        });
+    }
     return;
   }
 

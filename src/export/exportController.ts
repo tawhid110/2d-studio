@@ -8,6 +8,7 @@
  * - Reads OPFS output or RAM buffer into a downloadable Blob and cleans up OPFS temp files
  */
 
+import { BRAND } from '../shared';
 import {
   AudioSample,
   AudioSampleSource,
@@ -297,7 +298,7 @@ export class ExportController {
         severity: 'error',
         code: DIAGNOSTIC_CODES.EXPORT_WEBCODECS_UNAVAILABLE,
         message:
-          'WebCodecs VideoEncoder is not available in this browser. Open 2D Forge in Chrome, Edge, or Safari 16.4+ to export MP4/WebM.',
+          `WebCodecs VideoEncoder is not available in this browser. Open ${BRAND.name} in Chrome, Edge, or Safari 16.4+ to export MP4/WebM.`,
       });
       this.emit({
         status: 'error',

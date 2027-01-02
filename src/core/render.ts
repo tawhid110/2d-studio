@@ -421,7 +421,19 @@ function drawShapeLayer(
       break;
     }
     case 'path': {
-      strokeVector(layer.drawProgress);
+      if ((layer.fill || layer.fillGradient) && vectorPoints.length >= 3) {
+        ctx.beginPath();
+        ctx.moveTo(vectorPoints[0].x, vectorPoints[0].y);
+        for (let i = 1; i < vectorPoints.length; i++) {
+          ctx.lineTo(vectorPoints[i].x, vectorPoints[i].y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = layerFill(ctx, layer, layer.fill ?? '#FFFFFF', layer.width, layer.height);
+        ctx.fill();
+      }
+      if (layer.stroke || (!layer.fill && !layer.fillGradient)) {
+        strokeVector(layer.drawProgress);
+      }
       drawPulses();
       break;
     }

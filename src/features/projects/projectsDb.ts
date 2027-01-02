@@ -1,3 +1,4 @@
+import { getAspectDefaultTitle } from '../../shared';
 import type { CreateProjectInput, ProjectRecord } from './types';
 
 const DB_NAME = '2d-forge-projects-v1';
@@ -118,7 +119,7 @@ export function createProjectsStore(options?: { forceMemory?: boolean }): Projec
   const saveProject = async (record: ProjectRecord): Promise<ProjectRecord> => {
     const next: ProjectRecord = {
       ...record,
-      name: record.name.trim() || 'Untitled Project',
+      name: record.name.trim() || getAspectDefaultTitle(record.aspect),
       updatedAt: record.updatedAt || Date.now(),
     };
     const db = await getDb();
@@ -141,7 +142,7 @@ export function createProjectsStore(options?: { forceMemory?: boolean }): Projec
   const createProject = async (input: CreateProjectInput): Promise<ProjectRecord> => {
     const record: ProjectRecord = {
       id: input.id ?? generateProjectId(),
-      name: input.name.trim() || 'Untitled Project',
+      name: input.name.trim() || getAspectDefaultTitle(input.aspect),
       updatedAt: Date.now(),
       mode: input.mode,
       source: input.source,

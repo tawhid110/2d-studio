@@ -8,7 +8,9 @@ import type {
   ThemeId,
   TransformSpec,
 } from '../core/schema';
+import { getIconVectorPath } from '../core/icons';
 import { getThemeTokens } from '../core/themes';
+import { applyMotionPresets } from './motionPresets';
 import {
   DSL_BACKDROPS,
   DSL_BUBBLE_STYLES,
@@ -16,6 +18,7 @@ import {
   DSL_EASINGS,
   DSL_FX_VARIANTS,
   DSL_GAUGE_VARIANTS,
+  DSL_ICONS,
   DSL_IMAGE_FITS,
   DSL_MOCKUP_DEVICES,
   DSL_SHAPES,
@@ -46,6 +49,7 @@ export interface LayerBuildContext {
   sceneDuration: number;
   theme?: ThemeId;
   inContainer: boolean;
+  containerKind?: 'group' | 'stack';
   nextId: (prefix: string) => string;
   errors: DslError[];
 }
@@ -65,8 +69,10 @@ function buildTransform(
 ): TransformSpec {
   const xRaw = pickAttr(attrs, 'x');
   const yRaw = pickAttr(attrs, 'y');
-  const normX = parseAnimatableCoord(xRaw, 'x', line, ctx.errors, ctx.inContainer ? 0 : defaultX, start, end, ctx.inContainer);
-  const normY = parseAnimatableCoord(yRaw, 'y', line, ctx.errors, ctx.inContainer ? 0 : defaultY, start, end, ctx.inContainer);
+  const fallbackX = ctx.containerKind === 'stack' ? 0 : defaultX;
+  const fallbackY = ctx.containerKind === 'stack' ? 0 : defaultY;
+  const normX = parseAnimatableCoord(xRaw, 'x', line, ctx.errors, fallbackX, start, end, ctx.inContainer);
+  const normY = parseAnimatableCoord(yRaw, 'y', line, ctx.errors, fallbackY, start, end, ctx.inContainer);
 
   const scaleRaw = pickAttr(attrs, 'scale');
   const scaleXRaw = pickAttr(attrs, 'scalex') ?? scaleRaw;
@@ -98,7 +104,12 @@ function buildTransform(
     });
   }
 
-  return transform;
+  return applyMotionPresets(transform, attrs, line, start, end, {
+    stageWidth: ctx.stageWidth,
+    stageHeight: ctx.stageHeight,
+    inContainer: ctx.inContainer,
+    errors: ctx.errors,
+  });
 }
 
 function presetRigPose(preset: string, start: number, end: number): RigPoseSpec {
@@ -760,6 +771,46 @@ export function buildLayerFromDirective(
         height,
         fit,
         ...(cornerRadius !== undefined ? { cornerRadius } : {}),
+      };
+    }
+
+    case 'ICON': {
+      const iconName = parseEnumValue(
+        positional[0] ?? pickAttr(attrs, 'name', 'icon'),
+        DSL_ICONS,
+        'icon name',
+        line,
+        ctx.errors,
+        'sparkles',
+      );
+      const sizeNorm = parseNormalizedFraction(pickAttr(attrs, 'size', 'w', 'r'), 'size', line, ctx.errors, 0.14);
+      const color = pickAttr(attrs, 'color', 'fill') ?? tokens.accent;
+      const stroke = pickAttr(attrs, 'stroke') ?? (iconName === 'check' || iconName === 'code' || iconName === 'globe' || iconName === 'music' ? color : undefined);
+      const fill = iconName === 'check' || iconName === 'code' || iconName === 'music' ? pickAttr(attrs, 'fill') : color;
+      const lineWidth = parseFiniteNum(pickAttr(attrs, 'linewidth', 'strokeWidth'), 'lineWidth', line, ctx.errors, 5);
+      const drawProgressRaw = pickAttr(attrs, 'drawprogress', 'reveal');
+
+      return {
+        ...meta,
+        id,
+        type: 'shape',
+        shape: 'path',
+        transform: buildTransform(attrs, line, meta.startTime, meta.endTime, ctx, 0.5, 0.5),
+        width: ctx.inContainer ? sizeNorm : Math.round(sizeNorm * minDim),
+        height: ctx.inContainer ? sizeNorm : Math.round(sizeNorm * minDim),
+        ...(fill ? { fill } : {}),
+        ...(stroke ? { stroke } : {}),
+        lineWidth,
+        ...(drawProgressRaw !== undefined
+          ? {
+              drawProgress: parseAnimatableSpec(drawProgressRaw, 'drawProgress', line, ctx.errors, 1, meta.startTime, meta.endTime, {
+                min: 0,
+                max: 1,
+                hint: 'drawProgress must be between 0 and 1.',
+              }),
+            }
+          : {}),
+        path: getIconVectorPath(iconName),
       };
     }
 

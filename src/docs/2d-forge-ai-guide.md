@@ -160,3 +160,18 @@ SCENE "Drop" duration=2.6 theme=warm_sunset backdrop=gradient_mesh transition=zo
   SOLID25D box x=0.5 y=0.45 size=0.17 rotX=0.4->2.8@0..2.6 rotY=0.5->4.2@0..2.6 color="#FB7185" edgeColor="#FFF1F2"
   TEXT "RENDER READY" x=0.5 y=0.69 fontSize=0.052 scale="spring(0.75->1.0@0.15,240,16)" color="#FFFBEB"
 ```
+
+### Example 5: Mobile Launch Card (v2 `ICON` + `enter`/`exit` Shorthands)
+
+Any layer supports one-word shorthands: `enter=pop|slide_up|slide_down|slide_left|slide_right|fade|zoom`, `exit=fade|pop|slide_down|slide_up`, `enterDur=0.35`, `exitDur=0.3`.
+Built-in vector icons (`ICON <name>`): `rocket`, `bolt`, `heart`, `star`, `check`, `play`, `code`, `flame`, `globe`, `music`, `sparkles`, `lock`, `bell`, `trophy`, `arrow_up`, `phone`.
+
+```dsl
+VIDEO 1080x1920 "Launch Card" fps=30 theme=dark_slate seed=505
+SCENE "Launch" duration=3.0 theme=dark_slate backdrop=gradient_mesh colors="#0F172A,#1E293B" header="CODE TO MOTION" caption="Built for mobile creators"
+  SFX t=0.1 kind=pop volume=0.4
+  ICON rocket x=0.5 y=0.38 size=0.16 color="#F59E0B" enter=pop exit=fade
+  TEXT "SHIP FASTER" x=0.5 y=0.56 fontSize=0.06 color="#F8FAFC" enter=slide_up exit=fade
+  TEXT "Edit code · tap canvas · export MP4" x=0.5 y=0.65 fontSize=0.032 color="#94A3B8" enter=fade enterDur=0.5
+```
+

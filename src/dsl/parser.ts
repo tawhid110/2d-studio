@@ -75,6 +75,7 @@ const LAYER_KEYWORDS = new Set([
   'GAUGE',
   'SPLIT_COMPARE',
   'IMAGE',
+  'ICON',
 ]);
 
 function slugifyId(text: string, fallback: string): string {
@@ -504,8 +505,10 @@ export function parseDsl(source: string): DslParseResult {
       }
       const id = pickAttr(attrs, 'id') ?? nextId('group');
       const dur = currentScene ? currentScene.duration : (docDuration ?? 6);
-      const x = parseAnimatableCoord(pickAttr(attrs, 'x'), 'GROUP.x', line, errors, 0.5, 0, dur, depth > 0);
-      const y = parseAnimatableCoord(pickAttr(attrs, 'y'), 'GROUP.y', line, errors, 0.5, 0, dur, depth > 0);
+      const parentKind = depth > 0 ? openContainers[depth - 1].kind : undefined;
+      const defaultPos = parentKind === 'stack' ? 0 : 0.5;
+      const x = parseAnimatableCoord(pickAttr(attrs, 'x'), 'GROUP.x', line, errors, defaultPos, 0, dur, depth > 0);
+      const y = parseAnimatableCoord(pickAttr(attrs, 'y'), 'GROUP.y', line, errors, defaultPos, 0, dur, depth > 0);
       const wRaw = pickAttr(attrs, 'w', 'width');
       const hRaw = pickAttr(attrs, 'h', 'height');
       const clipBool = parseBool(pickAttr(attrs, 'clip'), 'GROUP.clip', line, errors);
@@ -573,9 +576,11 @@ export function parseDsl(source: string): DslParseResult {
       }
       const id = pickAttr(attrs, 'id') ?? nextId('stack');
       const dur = currentScene ? currentScene.duration : (docDuration ?? 6);
+      const parentKind = depth > 0 ? openContainers[depth - 1].kind : undefined;
+      const defaultPos = parentKind === 'stack' ? 0 : 0.5;
       const direction = parseEnumValue(positional[0] ?? pickAttr(attrs, 'direction', 'dir'), ['row', 'column'] as const, 'STACK direction', line, errors, 'column');
-      const x = parseNormalizedCoord(pickAttr(attrs, 'x'), 'STACK.x', line, errors, 0.5, depth > 0);
-      const y = parseNormalizedCoord(pickAttr(attrs, 'y'), 'STACK.y', line, errors, 0.5, depth > 0);
+      const x = parseNormalizedCoord(pickAttr(attrs, 'x'), 'STACK.x', line, errors, defaultPos, depth > 0);
+      const y = parseNormalizedCoord(pickAttr(attrs, 'y'), 'STACK.y', line, errors, defaultPos, depth > 0);
       const w = parseNormalizedFraction(pickAttr(attrs, 'w', 'width'), 'STACK.width', line, errors, 0.84);
       const h = parseNormalizedFraction(pickAttr(attrs, 'h', 'height'), 'STACK.height', line, errors, 0.52);
       const gap = pickAttr(attrs, 'gap') !== undefined
@@ -681,6 +686,7 @@ export function parseDsl(source: string): DslParseResult {
       }
 
       const sceneDuration = currentScene ? currentScene.duration : (docDuration ?? 6);
+      const parentContainerKind = openContainers.length > 0 ? openContainers[openContainers.length - 1].kind : undefined;
       const layer = buildLayerFromDirective(
         dir,
         {
@@ -689,6 +695,7 @@ export function parseDsl(source: string): DslParseResult {
           sceneDuration,
           theme: currentScene?.theme ?? docTheme,
           inContainer: openContainers.length > 0,
+          containerKind: parentContainerKind,
           nextId,
           errors,
         },

@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "2D Forge — Motion Graphics Studio",
-  "short_name": "2D Forge",
-  "description": "100% local-first Pure-2D Canvas and 2.5D software-projected kinetic motion graphics studio with offline MP4/WebM export.",
+  "name": "KineticCode — Code-to-motion studio for mobile creators",
+  "short_name": "KineticCode",
+  "description": "Code-to-motion studio for mobile creators with instant 2D & 2.5D canvas playback and offline MP4/WebM export.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -12,6 +12,7 @@ import {
   type ValidationError,
 } from '../../core/schema';
 import { buildAiFixReport, parseDsl, type DslError } from '../../dsl';
+import { BRAND } from '../../shared';
 
 export type StudioInputFormat = 'json' | 'dsl';
 
@@ -42,7 +43,7 @@ export function detectInputFormat(raw: string): StudioInputFormat {
 export function parseStudioScript(raw: string): StudioParseResult {
   const trimmed = raw.trim();
   if (!trimmed) {
-    const emptyMsg = 'Paste a 2D Forge JSON or DSL script to preview.';
+    const emptyMsg = `Paste a ${BRAND.name} JSON or DSL script to preview.`;
     return {
       ok: false,
       format: 'dsl',

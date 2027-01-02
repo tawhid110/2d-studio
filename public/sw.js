@@ -1,5 +1,5 @@
-/* 2D Forge — Offline-First PWA Service Worker */
-const CACHE_NAME = '2d-forge-pwa-v1';
+/* KineticCode — Offline-Capable PWA Service Worker */
+const CACHE_NAME = 'kineticcode-pwa-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,15 @@ const SHELL_ASSETS = [
   './pwa-maskable-512x512.png',
   './apple-touch-icon.png',
 ];
+
+function isBypassPath(pathname) {
+  return (
+    pathname.startsWith('/api/') ||
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/node_modules/')
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -41,6 +50,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (isBypassPath(url.pathname)) return;
 
   // Navigation requests: network-first with cached shell fallback so app launches offline
   if (request.mode === 'navigate') {
@@ -64,27 +74,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets (JS chunks, CSS, bundled fonts, icons, manifest):
-  // stale-while-revalidate so cached assets load instantaneously offline and stay fresh online.
+  // Same-origin static assets: network-first so updates show immediately online,
+  // with cached fallback when offline.
   event.respondWith(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(request);
-      const networkPromise = fetch(request)
-        .then((response) => {
-          if (response.ok && response.type === 'basic') {
-            void cache.put(request, response.clone());
-          }
-          return response;
-        })
-        .catch(() => null);
-
-      if (cached) {
-        event.waitUntil(networkPromise);
-        return cached;
-      }
-
-      const networkResponse = await networkPromise;
-      return networkResponse || Response.error();
-    }),
+    fetch(request)
+      .then((response) => {
+        if (response.ok && response.type === 'basic') {
+          const copy = response.clone();
+          void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(request);
+        return cached || Response.error();
+      }),
   );
 });

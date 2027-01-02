@@ -1,3 +1,4 @@
+import { BRAND, getAspectDefaultTitle } from '../../shared';
 import type {
   ProjectFileEnvelope,
   ProjectFileImportResult,
@@ -10,7 +11,7 @@ export function slugifyProjectName(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
-  return slug || '2d-forge-project';
+  return slug || BRAND.defaultSlug;
 }
 
 export function serializeProjectFile(
@@ -19,7 +20,7 @@ export function serializeProjectFile(
   const envelope: ProjectFileEnvelope = {
     format: '2d-forge-project',
     version: 1,
-    name: project.name.trim() || 'Untitled Project',
+    name: project.name.trim() || getAspectDefaultTitle(project.aspect),
     aspect: project.aspect,
     mode: project.mode,
     source: project.source,

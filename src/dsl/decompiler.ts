@@ -139,9 +139,10 @@ function decompileLayer(
   width: number,
   height: number,
   sceneDuration: number,
-  inContainer: boolean,
+  containerKind: 'none' | 'group' | 'stack',
   indent: string,
 ): string[] {
+  const inContainer = containerKind !== 'none';
   const minDim = Math.min(width, height);
   const toNormX = (val: number) => (inContainer ? val : val / width);
   const toNormY = (val: number) => (inContainer ? val : val / height);
@@ -150,8 +151,8 @@ function decompileLayer(
   const meta = commonMetaTokens(layer, sceneDuration);
 
   if (layer.type === 'group') {
-    const gx = formatAnim(layer.x) ?? '0.5';
-    const gy = formatAnim(layer.y) ?? '0.5';
+    const gx = formatAnim(layer.x) ?? (containerKind === 'stack' ? '0' : '0.5');
+    const gy = formatAnim(layer.y) ?? (containerKind === 'stack' ? '0' : '0.5');
     const parts = [`${indent}GROUP`, `id=${q(layer.id)}`, `x=${gx}`, `y=${gy}`];
     if (layer.width !== undefined) parts.push(`w=${n(layer.width)}`);
     if (layer.height !== undefined) parts.push(`h=${n(layer.height)}`);
@@ -168,7 +169,7 @@ function decompileLayer(
 
     const out = [parts.join(' ')];
     for (const child of layer.children) {
-      out.push(...decompileLayer(child, width, height, sceneDuration, true, `${indent}  `));
+      out.push(...decompileLayer(child, width, height, sceneDuration, 'group', `${indent}  `));
     }
     out.push(`${indent}END_GROUP`);
     return out;
@@ -200,7 +201,7 @@ function decompileLayer(
 
     const out = [parts.join(' ')];
     for (const child of layer.children) {
-      out.push(...decompileLayer(child, width, height, sceneDuration, true, `${indent}  `));
+      out.push(...decompileLayer(child, width, height, sceneDuration, 'stack', `${indent}  `));
     }
     out.push(`${indent}END_STACK`);
     return out;
@@ -208,8 +209,9 @@ function decompileLayer(
 
   const xScale = inContainer ? 1 : 1 / width;
   const yScale = inContainer ? 1 : 1 / height;
-  const tx = formatAnim(layer.transform?.x, xScale) ?? (inContainer ? '0' : '0.5');
-  const ty = formatAnim(layer.transform?.y, yScale) ?? (inContainer ? '0' : '0.5');
+  const defaultCoord = containerKind === 'stack' ? '0' : '0.5';
+  const tx = formatAnim(layer.transform?.x, xScale) ?? defaultCoord;
+  const ty = formatAnim(layer.transform?.y, yScale) ?? defaultCoord;
   const opacity = formatAnim(layer.transform?.opacity);
   const scaleX = formatAnim(layer.transform?.scaleX);
   const rotDeg = formatAnim(layer.transform?.rotation, 180 / Math.PI);
@@ -534,7 +536,7 @@ function decompileSceneSegment(scene: SceneSegment, width: number, height: numbe
   if (scene.camera) out.push(formatCamera(scene.camera, width, height, '  '));
   for (const cue of scene.audioCues ?? []) out.push(formatSfx(cue, '  '));
   for (const layer of scene.layers) {
-    out.push(...decompileLayer(layer, width, height, scene.duration, false, '  '));
+    out.push(...decompileLayer(layer, width, height, scene.duration, 'none', '  '));
   }
   return out;
 }
@@ -577,7 +579,7 @@ export function decompileToDsl(doc: SceneDocument): string {
       lines.push(formatSfx(cue, ''));
     }
     for (const layer of doc.layers ?? []) {
-      lines.push(...decompileLayer(layer, doc.width, doc.height, totalDuration, false, ''));
+      lines.push(...decompileLayer(layer, doc.width, doc.height, totalDuration, 'none', ''));
     }
   }
 

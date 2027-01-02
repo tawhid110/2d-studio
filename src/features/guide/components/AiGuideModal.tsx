@@ -2,13 +2,14 @@ import { Check, Copy, Download, X } from 'lucide-react';
 import { useState } from 'react';
 
 import aiGuideMarkdown from '../../../docs/2d-forge-ai-guide.md?raw';
+import { BRAND } from '../../../shared';
 
 export interface AiGuideModalProps {
   open: boolean;
   onClose: () => void;
 }
 
-const GUIDE_FILENAME = '2d-forge-ai-guide.md';
+const GUIDE_FILENAME = BRAND.guideDownloadName;
 
 export function AiGuideModal({ open, onClose }: AiGuideModalProps) {
   const [copied, setCopied] = useState(false);
@@ -49,7 +50,7 @@ export function AiGuideModal({ open, onClose }: AiGuideModalProps) {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="2D Forge AI Spec Guide"
+      aria-label={`${BRAND.name} AI Spec Guide`}
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -58,9 +59,9 @@ export function AiGuideModal({ open, onClose }: AiGuideModalProps) {
       <div className="w-full sm:max-w-xl max-h-[85vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-zinc-800">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">Master AI Spec Guide</h2>
+            <h2 className="text-sm font-semibold text-zinc-100">{BRAND.name} AI Spec Guide</h2>
             <p className="text-xs text-zinc-400">
-              Paste into any LLM to generate working 2D Forge DSL on the first try
+              Paste into any LLM to generate working {BRAND.name} DSL on the first try
             </p>
           </div>
           <button

@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "A user's private synced 2D Forge animation script stored under their account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the project owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display title of the saved project."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["dsl", "json"],
+          "maxLength": 10,
+          "description": "Authoring format of the project script."
+        },
+        "aspect": {
+          "type": "string",
+          "enum": ["9:16", "16:9", "1:1"],
+          "maxLength": 10,
+          "description": "Canvas aspect ratio preset."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "Complete 2D Forge DSL or SceneDocument JSON script."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "mode",
+        "aspect",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityRemix": {
+      "title": "CommunityRemix",
+      "description": "A public 2D Forge animation published to the live Community Remix Feed.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the creator who published this remix."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Public creator display name (non-PII)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Title of the published animation."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Short description of the animation effect."
+        },
+        "aspect": {
+          "type": "string",
+          "enum": ["9:16", "16:9", "1:1"],
+          "maxLength": 10,
+          "description": "Canvas aspect ratio preset."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Launch", "Social", "Tutorial", "Kinetic", "Showcase"],
+          "maxLength": 24,
+          "description": "Feed category tag."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "Complete 2D Forge DSL script rendered live in the feed."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Visibility flag enforcing public query scoping."
+        },
+        "remixCount": {
+          "type": "number",
+          "description": "Number of times creators have remixed this animation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorName",
+        "title",
+        "summary",
+        "aspect",
+        "category",
+        "source",
+        "isPublic",
+        "remixCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Private cross-device cloud project library scoped strictly to each signed-in user."
+    },
+    "/remixes/{remixId}": {
+      "schema": { "$ref": "#/entities/CommunityRemix" },
+      "description": "Public Community Remix Feed of live-rendered 2D Forge DSL animations."
+    }
+  }
+}

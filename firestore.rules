@@ -1,0 +1,178 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Safety Net: Default deny all access unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (Synced verbatim with firebase-blueprint.json) ---
+    function isValidAspect(val) {
+      return val is string && val.size() <= 10 && val in ['9:16', '16:9', '1:1'];
+    }
+
+    function isValidProjectMode(val) {
+      return val is string && val.size() <= 10 && val in ['dsl', 'json'];
+    }
+
+    function isValidCategory(val) {
+      return val is string && val.size() <= 24 && val in ['Launch', 'Social', 'Tutorial', 'Kinetic', 'Showcase'];
+    }
+
+    function isValidCloudProject(data, expectedOwnerId) {
+      return data.keys().hasAll(['ownerId', 'name', 'mode', 'aspect', 'source', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'mode', 'aspect', 'source', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == expectedOwnerId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && isValidProjectMode(data.mode)
+        && isValidAspect(data.aspect)
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 65536
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityRemix(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'authorName',
+        'title',
+        'summary',
+        'aspect',
+        'category',
+        'source',
+        'isPublic',
+        'remixCount',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'authorName',
+          'title',
+          'summary',
+          'aspect',
+          'category',
+          'source',
+          'isPublic',
+          'remixCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.summary is string && data.summary.size() <= 200
+        && isValidAspect(data.aspect)
+        && isValidCategory(data.category)
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 65536
+        && data.isPublic is bool && data.isPublic == true
+        && data.remixCount is int && data.remixCount >= 0 && data.remixCount <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection 1: Private User Cloud Projects ---
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(projectId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(projectId)
+        && request.auth.uid == userId
+        && isValidCloudProject(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(projectId)
+        && request.auth.uid == userId
+        && isValidCloudProject(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mode', 'aspect', 'source', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(projectId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection 2: Public Community Remix Feed ---
+    match /remixes/{remixId} {
+      allow get: if isValidId(remixId)
+        && existing().isPublic == true;
+
+      allow list: if existing().isPublic == true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(remixId)
+        && isValidCommunityRemix(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().remixCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(remixId)
+        && isValidCommunityRemix(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Owner edits published remix details or source
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().remixCount == existing().remixCount
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'title', 'summary', 'aspect', 'category', 'source', 'updatedAt'])
+          )
+          ||
+          // Action 2: Any verified user increments remixCount by +1 when remixing
+          (
+            incoming().remixCount == existing().remixCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['remixCount'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(remixId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

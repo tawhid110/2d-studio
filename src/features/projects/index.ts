@@ -1,3 +1,4 @@
+export { ProjectsView, type ProjectsViewProps } from './components/ProjectsView';
 export {
   createProjectsStore,
   defaultProjectsStore,

@@ -135,9 +135,11 @@ describe('sequencing and group/stack layout', () => {
     const evaluatedGroup = frame.layers[0];
     expect(evaluatedGroup.type).toBe('group');
     if (evaluatedGroup.type === 'group') {
-      expect(evaluatedGroup.children[0].transform.x).toBeCloseTo(108);
+      // Child x=0.1 inside group w=0.5 (540px on 1080 stage): (0.1 - 0.5) * 540 = -216px
+      expect(evaluatedGroup.children[0].transform.x).toBeCloseTo(-216);
       expect(evaluatedGroup.children[0].transform.opacity).toBeCloseTo(0.25);
-      expect(evaluatedGroup.children[0].bounds?.x).toBeCloseTo(0.6, 1);
+      // World center = 540 - 216 = 324px, width = 54px -> left edge 297 / 1080 = 0.275
+      expect(evaluatedGroup.children[0].bounds?.x).toBeCloseTo(0.275, 3);
     }
   });
 

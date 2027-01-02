@@ -1,5 +1,5 @@
-import { ClipboardPaste, Copy, Play, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { ClipboardPaste, Copy, Play, Sparkles, Trash2 } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 
 import {
   DIAGNOSTIC_CODES,
@@ -8,39 +8,171 @@ import {
 } from '../../../core/diagnostics';
 import type { ValidationError } from '../../../core/schema';
 import type { DslError } from '../../../dsl';
-import { buildStudioErrorReport, type StudioInputFormat } from '../logic';
+import { BRAND } from '../../../shared';
+import { insertDslSnippet } from '../dslEditorOps';
+import {
+  buildStudioErrorReport,
+  detectInputFormat,
+  type StudioInputFormat,
+} from '../logic';
+import {
+  mapScriptLineToScene,
+  splitDslIntoScenes,
+  updateSceneBodyInDsl,
+  type DslSceneMetaPatch,
+} from '../sceneEditorOps';
+import { MobileSnippetBar } from './MobileSnippetBar';
+import { SceneControlsStrip } from './SceneControlsStrip';
+import { SceneTabsBar, type CodeEditorMode } from './SceneTabsBar';
 
 export interface CodeInputViewProps {
   source: string;
   format: StudioInputFormat;
+  activeSceneIndex: number;
+  editorMode: CodeEditorMode;
   parseError: string | null;
   dslErrors: DslError[];
   schemaErrors: ValidationError[];
-  hasExistingPreview: boolean;
   onSourceChange: (nextSource: string) => void;
   onPasteText: (pasted: string) => void;
+  onSelectScene: (sceneIndex: number) => void;
+  onAddScene: () => void;
+  onToggleEditorMode: () => void;
+  onUpdateSceneMeta: (sceneIndex: number, patch: DslSceneMetaPatch) => void;
+  onDuplicateScene: (sceneIndex: number) => void;
+  onReorderScene: (fromIndex: number, toIndex: number) => void;
+  onDeleteScene: (sceneIndex: number) => void;
   onRenderPreview: () => void;
   onClear: () => void;
-  onCancelToPreview?: () => void;
+  onAiFixErrors?: () => void;
+  aiFixing?: boolean;
+}
+
+function looksLikeFullScript(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
+  return /^(?:```[a-z]*\s*\n)?\s*(?:VIDEO|SCENE)\b/im.test(trimmed);
+}
+
+function dedentSnippet(snippet: string): string {
+  return snippet
+    .split('\n')
+    .map((line) => (line.startsWith('  ') ? line.slice(2) : line))
+    .join('\n');
 }
 
 export function CodeInputView({
   source,
   format,
+  activeSceneIndex,
+  editorMode,
   parseError,
   dslErrors,
   schemaErrors,
-  hasExistingPreview,
   onSourceChange,
   onPasteText,
+  onSelectScene,
+  onAddScene,
+  onToggleEditorMode,
+  onUpdateSceneMeta,
+  onDuplicateScene,
+  onReorderScene,
+  onDeleteScene,
   onRenderPreview,
   onClear,
-  onCancelToPreview,
+  onAiFixErrors,
+  aiFixing = false,
 }: CodeInputViewProps) {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
+  const detectedFormat = source.trim() ? detectInputFormat(source) : format;
+  const isDsl = detectedFormat === 'dsl';
+  const effectiveMode: CodeEditorMode = isDsl ? editorMode : 'full';
+
+  const sceneModel = useMemo(
+    () => (isDsl ? splitDslIntoScenes(source) : null),
+    [isDsl, source],
+  );
+
+  const safeSceneIndex = sceneModel
+    ? Math.max(0, Math.min(activeSceneIndex, sceneModel.scenes.length - 1))
+    : 0;
+  const activeScene = sceneModel?.scenes[safeSceneIndex] ?? null;
+
+  const editorValue =
+    effectiveMode === 'scenes' && activeScene ? activeScene.body : source;
+
   const errorCount = (parseError ? 1 : 0) + dslErrors.length + schemaErrors.length;
+
+  const applyEditorText = (nextText: string) => {
+    setClipboardMessage(null);
+    setCopyStatus(null);
+    if (effectiveMode === 'scenes' && activeScene) {
+      onSourceChange(updateSceneBodyInDsl(source, safeSceneIndex, nextText));
+      return;
+    }
+    onSourceChange(nextText);
+  };
+
+  const handleInsertSnippet = (snippet: string, isBlock: boolean) => {
+    if (effectiveMode === 'scenes' && /^\s*SCENE\b/i.test(snippet)) {
+      onAddScene();
+      return;
+    }
+    const el = textareaRef.current;
+    const start = el ? el.selectionStart : editorValue.length;
+    const end = el ? el.selectionEnd : editorValue.length;
+    const prepared = effectiveMode === 'scenes' ? dedentSnippet(snippet) : snippet;
+    const { nextSource, nextCursor } = insertDslSnippet(
+      editorValue,
+      start,
+      end,
+      prepared,
+      isBlock,
+    );
+    applyEditorText(nextSource);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const selectLineInTextarea = (text: string, oneBasedLine: number) => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const lines = text.replace(/\r\n?/g, '\n').split('\n');
+      const targetIdx = Math.max(0, Math.min(lines.length - 1, oneBasedLine - 1));
+      let offset = 0;
+      for (let i = 0; i < targetIdx; i++) {
+        offset += lines[i].length + 1;
+      }
+      const lineEnd = offset + lines[targetIdx].length;
+      el.focus();
+      el.setSelectionRange(offset, lineEnd);
+    });
+  };
+
+  const handleJumpToLine = (lineNumber: number) => {
+    if (!isDsl || effectiveMode === 'full') {
+      selectLineInTextarea(source, lineNumber);
+      return;
+    }
+    const target = mapScriptLineToScene(source, lineNumber);
+    if (target.mode === 'full') {
+      onToggleEditorMode();
+      selectLineInTextarea(source, lineNumber);
+      return;
+    }
+    onSelectScene(target.sceneIndex);
+    const targetScene = sceneModel?.scenes[target.sceneIndex];
+    selectLineInTextarea(targetScene?.body ?? editorValue, target.localLine);
+  };
 
   const handleClipboardButton = async () => {
     setClipboardMessage(null);
@@ -55,20 +187,27 @@ export function CodeInputView({
         setClipboardMessage('Clipboard is empty.');
         return;
       }
+      if (effectiveMode === 'scenes' && activeScene && !looksLikeFullScript(text)) {
+        const nextBody = activeScene.body.trim()
+          ? `${activeScene.body.trimEnd()}\n${text.trim()}`
+          : text.trim();
+        applyEditorText(nextBody);
+        return;
+      }
       onPasteText(text);
     } catch (err) {
       const diag = errorToDiagnostic('PARSE', DIAGNOSTIC_CODES.PARSE_CLIPBOARD_READ_FAILED, err, {
         severity: 'warning',
         prefix: 'Clipboard paste blocked — tap inside the box and paste',
       });
-      console.warn(formatDiagnostic(diag));
+      console.warn('[studio:handleClipboardButton]', formatDiagnostic(diag));
       setClipboardMessage(formatDiagnostic(diag));
     }
   };
 
   const handleCopyErrors = async () => {
     const report = buildStudioErrorReport({
-      format,
+      format: detectedFormat,
       source,
       parseError,
       dslErrors,
@@ -82,65 +221,88 @@ export function CodeInputView({
         severity: 'warning',
         prefix: 'Copy failed',
       });
-      console.warn(formatDiagnostic(diag));
+      console.warn('[studio:handleCopyErrors]', formatDiagnostic(diag));
       setCopyStatus(`[${diag.stage}:${diag.code}] Copy failed`);
     }
   };
 
   return (
-    <section
-      aria-label="Script Input"
-      className="flex flex-col gap-3 w-full"
-    >
-      {hasExistingPreview && onCancelToPreview && (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-zinc-400">
-            Edit or paste a new JSON / DSL script
-          </span>
-          <button
-            type="button"
-            onClick={onCancelToPreview}
-            className="min-h-[36px] px-3 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-200 hover:bg-zinc-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Back to Preview
-          </button>
-        </div>
+    <section aria-label="Script Input" className="flex flex-col gap-2.5 w-full">
+      {/* Dynamic Scene Tabs (S1, S2, +, Full Code) */}
+      <SceneTabsBar
+        scenes={sceneModel?.scenes ?? []}
+        totalDuration={sceneModel?.totalDuration ?? 0}
+        activeSceneIndex={safeSceneIndex}
+        editorMode={effectiveMode}
+        isDsl={isDsl}
+        onSelectScene={onSelectScene}
+        onAddScene={onAddScene}
+        onToggleFullCode={onToggleEditorMode}
+      />
+
+      {/* Per-Scene Dynamic Controls (Length, Transition, Backdrop, Theme, Actions) */}
+      {effectiveMode === 'scenes' && activeScene && sceneModel && (
+        <SceneControlsStrip
+          scene={activeScene}
+          sceneCount={sceneModel.scenes.length}
+          onUpdateMeta={(patch) => onUpdateSceneMeta(safeSceneIndex, patch)}
+          onMoveLeft={() => onReorderScene(safeSceneIndex, safeSceneIndex - 1)}
+          onMoveRight={() => onReorderScene(safeSceneIndex, safeSceneIndex + 1)}
+          onDuplicate={() => onDuplicateScene(safeSceneIndex)}
+          onDelete={() => onDeleteScene(safeSceneIndex)}
+        />
       )}
 
-      {/* Full-Width Code Paste Box */}
-      <div className="flex flex-col gap-2">
+      {/* Touch Quick-Insert Snippet Bar */}
+      {isDsl && <MobileSnippetBar onInsert={handleInsertSnippet} />}
+
+      {/* Focused Scene or Full-Script Code Textarea */}
+      <div className="flex flex-col gap-1.5">
         <label htmlFor="studio-code-input" className="sr-only">
-          2D Forge script (JSON or DSL)
+          {effectiveMode === 'scenes' && activeScene
+            ? `Scene S${activeScene.index + 1} DSL code`
+            : `${BRAND.name} full script (DSL or JSON)`}
         </label>
         <textarea
+          ref={textareaRef}
           id="studio-code-input"
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
-          rows={13}
-          value={source}
-          placeholder="Paste your 2D Forge script (JSON / DSL) here..."
-          onChange={(e) => {
-            setClipboardMessage(null);
-            setCopyStatus(null);
-            onSourceChange(e.target.value);
-          }}
+          rows={12}
+          value={editorValue}
+          placeholder={
+            effectiveMode === 'scenes' && activeScene
+              ? `Write layers for S${activeScene.index + 1} (e.g. TEXT "Hello" x=0.5 y=0.5 enter=pop) or paste a full script...`
+              : `Paste or write your ${BRAND.name} DSL / JSON script here...`
+          }
+          onChange={(e) => applyEditorText(e.target.value)}
           onPaste={(e) => {
             const pasted = e.clipboardData?.getData('text');
-            if (pasted && pasted.trim().length > 0) {
-              // If replacing empty or full-selected box, auto-detect & render cleanly
-              const el = e.currentTarget;
-              const replacesAll =
-                el.selectionStart === 0 && el.selectionEnd === source.length;
+            if (!pasted || pasted.trim().length === 0) return;
+            const el = e.currentTarget;
+            const replacesAll =
+              el.selectionStart === 0 && el.selectionEnd === editorValue.length;
+            const isFullDoc = looksLikeFullScript(pasted);
+
+            if (effectiveMode === 'full') {
               if (source.trim().length === 0 || replacesAll) {
                 e.preventDefault();
                 setClipboardMessage(null);
                 setCopyStatus(null);
                 onPasteText(pasted);
               }
+              return;
+            }
+
+            if (isFullDoc && (editorValue.trim().length === 0 || replacesAll)) {
+              e.preventDefault();
+              setClipboardMessage(null);
+              setCopyStatus(null);
+              onPasteText(pasted);
             }
           }}
-          className="w-full min-h-[260px] rounded-xl bg-zinc-900/90 border border-zinc-800 p-3.5 font-mono text-xs sm:text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500/70 focus:outline-none resize-y"
+          className="w-full min-h-[220px] lg:min-h-[300px] rounded-xl bg-zinc-900/90 border border-zinc-800 p-3.5 font-mono text-xs sm:text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500/70 focus:outline-none resize-y"
         />
 
         {clipboardMessage && (
@@ -186,7 +348,7 @@ export function CodeInputView({
         </button>
       </div>
 
-      {/* Error / Validation Panel (only shown when errors exist) */}
+      {/* Error / Validation Panel */}
       {errorCount > 0 && (
         <div
           role="alert"
@@ -194,7 +356,7 @@ export function CodeInputView({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-rose-200 font-mono">
-              {errorCount} validation {errorCount === 1 ? 'error' : 'errors'} ({format.toUpperCase()})
+              {errorCount} validation {errorCount === 1 ? 'error' : 'errors'} ({detectedFormat.toUpperCase()})
             </span>
             <div className="flex items-center gap-2">
               {copyStatus && (
@@ -202,13 +364,24 @@ export function CodeInputView({
                   {copyStatus}
                 </span>
               )}
+              {onAiFixErrors && (
+                <button
+                  type="button"
+                  disabled={aiFixing}
+                  onClick={onAiFixErrors}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 disabled:opacity-50 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{aiFixing ? 'Fixing…' : 'AI Fix'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleCopyErrors()}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-amber-500 text-zinc-950 hover:bg-amber-400 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-200 hover:bg-zinc-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Copy className="w-3.5 h-3.5" />
-                <span>Copy Errors for AI</span>
+                <span>Copy Errors</span>
               </button>
             </div>
           </div>
@@ -221,7 +394,13 @@ export function CodeInputView({
             )}
             {dslErrors.slice(0, 10).map((err, i) => (
               <div key={`${err.line}-${err.code}-${i}`} className="leading-relaxed">
-                <span className="text-amber-300 font-semibold">Line {err.line}</span>{' '}
+                <button
+                  type="button"
+                  onClick={() => handleJumpToLine(err.line)}
+                  className="underline text-amber-300 hover:text-amber-200 font-semibold cursor-pointer mr-1"
+                >
+                  Line {err.line}
+                </button>
                 <span className="text-rose-400">[{err.code}]</span>: {err.message}
                 {err.hint && <div className="text-rose-300/90 pl-2">Hint: {err.hint}</div>}
               </div>
